@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from financial_data_agent.constants import CHUNK_FIELDS
+from financial_data_agent.constants import CHUNK_FIELDS, DEFAULT_CHUNKING_STRATEGY
 from financial_data_agent.db.models.document_chunk import DocumentChunk
 
 
@@ -10,6 +10,7 @@ from financial_data_agent.db.models.document_chunk import DocumentChunk
 class DocumentChunkDTO:
     document_id: int | None = None
     chunk_index: int | None = None
+    chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY
     content: str | None = None
     is_table: bool | None = None
     heading_path: str | None = None

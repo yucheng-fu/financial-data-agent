@@ -19,6 +19,15 @@ EMBEDDING_THREADS = 1
 DEFAULT_MAX_TOKENS = 1000
 DEFAULT_OVERLAP_TOKENS = 200
 CHARS_PER_TOKEN = 4
+
+DEFAULT_CHUNKING_STRATEGY = "table_aware"
+CHUNKING_STRATEGIES: dict[str, tuple[int, int]] = {
+    "table_aware": (DEFAULT_MAX_TOKENS, DEFAULT_OVERLAP_TOKENS),
+    "table_aware_small": (250, 50),
+    "fixed": (DEFAULT_MAX_TOKENS, DEFAULT_OVERLAP_TOKENS),
+    "fixed_small": (250, 50),
+}
+NAIVE_RAG_TOP_K = 5
 HEADING_SEPARATOR = " > "
 
 TABLE_ROW_PATTERN = re.compile(r"^\s*\|.*\|\s*$")
@@ -50,6 +59,7 @@ SKIPPED_STATUS = "skipped"
 CHUNK_FIELDS: tuple[str, ...] = (
     "document_id",
     "chunk_index",
+    "chunking_strategy",
     "content",
     "is_table",
     "heading_path",

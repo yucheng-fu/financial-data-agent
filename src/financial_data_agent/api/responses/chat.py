@@ -45,6 +45,16 @@ class TableRAGResponse(BaseModel):
     answer: str | None = None
     citations: list[CitationResponse] = []
     missing: list[MissingFilingResponse] = []
+    iterations: int = 0
+    terminated_at_max: bool = False
+    error: str | None = None
+
+
+class NaiveRAGResponse(BaseModel):
+    """The answer of the naive_rag tool with the chunks it was based on, or the error that stopped the call."""
+
+    answer: str | None = None
+    citations: list[CitationResponse] = []
     error: str | None = None
 
 

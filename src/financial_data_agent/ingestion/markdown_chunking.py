@@ -7,6 +7,7 @@ from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharac
 
 from financial_data_agent.constants import (
     CHARS_PER_TOKEN,
+    CHUNKING_STRATEGIES,
     DEFAULT_MAX_TOKENS,
     DEFAULT_OVERLAP_TOKENS,
     HEADER_KEYS,
@@ -156,3 +157,50 @@ def chunk_markdown(
                     )
                 )
     return chunks
+
+
+def chunk_fixed(markdown: str, max_tokens: int, overlap_tokens: int) -> list[MarkdownChunk]:
+    """Split a markdown filing into plain fixed-size chunks, ignoring headings and tables.
+
+    The baseline for comparing against `chunk_markdown`: tables can be cut between rows and no chunk
+    carries a heading path.
+
+    Args:
+        markdown: Markdown source of the filing.
+        max_tokens: Soft upper bound on the tokens in a chunk.
+        overlap_tokens: Token budget repeated between consecutive chunks.
+
+    Returns:
+        The chunks in document order.
+    """
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=max_tokens * CHARS_PER_TOKEN,
+        chunk_overlap=overlap_tokens * CHARS_PER_TOKEN,
+    )
+    return [
+        MarkdownChunk(
+            index=index, content=content, is_table=False, heading_path=None, token_count=estimate_tokens(content)
+        )
+        for index, content in enumerate(splitter.split_text(markdown))
+    ]
+
+
+def chunk_with_strategy(markdown: str, strategy: str) -> list[MarkdownChunk]:
+    """Chunk a filing with a named strategy from `CHUNKING_STRATEGIES`.
+
+    Args:
+        markdown: Markdown source of the filing.
+        strategy: Name of the chunking strategy; a `fixed` prefix selects plain splitting.
+
+    Returns:
+        The chunks in document order.
+
+    Raises:
+        ValueError: If the strategy is unknown.
+    """
+    if strategy not in CHUNKING_STRATEGIES:
+        raise ValueError(f"Unknown chunking strategy {strategy!r}; expected one of {sorted(CHUNKING_STRATEGIES)}")
+    max_tokens, overlap_tokens = CHUNKING_STRATEGIES[strategy]
+    if strategy.startswith("fixed"):
+        return chunk_fixed(markdown, max_tokens, overlap_tokens)
+    return chunk_markdown(markdown, max_tokens, overlap_tokens)

@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from sqlalchemy import Select, delete, func, select
 from sqlalchemy.orm import Session
 
+from financial_data_agent.constants import DEFAULT_CHUNKING_STRATEGY
 from financial_data_agent.db.DTO.document_chunk import DocumentChunkDTO, RetrievedChunk
 from financial_data_agent.db.models.company import Company
 from financial_data_agent.db.models.document import Document
@@ -17,6 +18,7 @@ def build_search_statement(
     years: Sequence[int],
     quarters: Sequence[int],
     limit: int,
+    chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY,
 ) -> Select:
     """Build the nearest-neighbour query over chunk embeddings.
 
@@ -28,6 +30,7 @@ def build_search_statement(
         years: Reporting years to restrict to, or empty for all.
         quarters: Reporting quarters to restrict to, or empty for all. A quarter restricts to quarterly filings.
         limit: Maximum number of chunks to return.
+        chunking_strategy: Which chunking of the filings to search.
 
     Returns:
         The select statement, closest chunks first.
@@ -46,6 +49,7 @@ def build_search_statement(
         )
         .join(Document, DocumentChunk.document_id == Document.id)
         .join(Company, Document.company_id == Company.id)
+        .where(DocumentChunk.chunking_strategy == chunking_strategy)
     )
     if tickers:
         statement = statement.where(Company.ticker.in_(tickers))
@@ -121,28 +125,36 @@ class DocumentChunkRepository:
         )
         return self.session.scalars(statement).all()
 
-    def count_by_document_id(self, document_id: int) -> int:
-        """Return how many chunks a document has.
+    def count_by_document_id(self, document_id: int, chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY) -> int:
+        """Return how many chunks a document has under a chunking strategy.
 
         Args:
             document_id: Primary key of the document.
+            chunking_strategy: The chunking to count.
 
         Returns:
             The number of stored chunks for the document.
         """
-        statement = select(func.count()).select_from(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        statement = (
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(DocumentChunk.document_id == document_id, DocumentChunk.chunking_strategy == chunking_strategy)
+        )
         return self.session.scalars(statement).one()
 
-    def delete_by_document_id(self, document_id: int) -> int:
-        """Delete every chunk of a document.
+    def delete_by_document_id(self, document_id: int, chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY) -> int:
+        """Delete the chunks of a document under a chunking strategy.
 
         Args:
             document_id: Primary key of the document.
+            chunking_strategy: The chunking to delete; other strategies are kept.
 
         Returns:
             The number of deleted chunks.
         """
-        statement = delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
+        statement = delete(DocumentChunk).where(
+            DocumentChunk.document_id == document_id, DocumentChunk.chunking_strategy == chunking_strategy
+        )
         deleted = self.session.execute(statement).rowcount
         self.session.commit()
         return deleted
@@ -154,6 +166,7 @@ class DocumentChunkRepository:
         years: Sequence[int],
         quarters: Sequence[int],
         limit: int,
+        chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY,
     ) -> list[RetrievedChunk]:
         """Return the chunks closest to an embedding, within the given filings.
 
@@ -163,11 +176,12 @@ class DocumentChunkRepository:
             years: Reporting years to restrict to, or empty for all.
             quarters: Reporting quarters to restrict to, or empty for all. A quarter restricts to quarterly filings.
             limit: Maximum number of chunks to return.
+            chunking_strategy: Which chunking of the filings to search.
 
         Returns:
             The closest chunks first.
         """
-        statement = build_search_statement(embedding, tickers, years, quarters, limit)
+        statement = build_search_statement(embedding, tickers, years, quarters, limit, chunking_strategy)
         return [RetrievedChunk(*row) for row in self.session.execute(statement)]
 
     def list(self) -> Sequence[DocumentChunk]:

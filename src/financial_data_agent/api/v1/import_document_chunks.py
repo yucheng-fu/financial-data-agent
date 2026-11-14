@@ -27,8 +27,8 @@ def import_document_chunks(
     """Chunk the stored markdown of the filings reported in a quarter, embed the chunks, and save them to the database.
 
     Args:
-        request: Ticker, the calendar year and quarter the filings were reported in, and whether to replace
-            existing chunks.
+        request: Ticker, the calendar year and quarter the filings were reported in, whether to replace
+            existing chunks, and the chunking strategy.
         session: Database session dependency.
 
     Returns:
@@ -45,6 +45,7 @@ def import_document_chunks(
             reporting_year=request.reporting_year,
             reporting_quarter=request.reporting_quarter,
             force=request.force,
+            chunking_strategy=request.chunking_strategy,
         )
     except (CompanyNotFoundError, DocumentNotFoundError, FilingContentNotFoundError) as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
