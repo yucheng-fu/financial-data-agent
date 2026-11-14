@@ -9,6 +9,7 @@ from langgraph.errors import GraphRecursionError
 
 from financial_data_agent.agent.tablerag.errors import DecompositionParseError
 from financial_data_agent.agent.tablerag.graph import recursion_limit_for
+from financial_data_agent.agent.tablerag.options import TableRAGOptions
 from financial_data_agent.agent.tablerag.state import Citation, MissingFiling
 from financial_data_agent.api.tools import table_rag as table_rag_module
 from financial_data_agent.api.tools.table_rag import table_rag
@@ -37,7 +38,7 @@ def use_graph(monkeypatch: pytest.MonkeyPatch, graph: FakeGraph) -> None:
 
 
 def state(answer: str | None, missing: list[MissingFiling] | None = None) -> dict[str, Any]:
-    return {"answer": answer, "citations": [CITATION], "missing": missing or []}
+    return {"answer": answer, "citations": [CITATION], "missing": missing or [], "iteration": 1}
 
 
 def test_table_rag_returns_answer_citations_and_missing_filings(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,7 +61,9 @@ def test_table_rag_returns_answer_citations_and_missing_filings(monkeypatch: pyt
     ]
     assert result["missing"] == [{"ticker": "MSFT", "year": 2024, "quarter": 3}]
     assert result["error"] is None
-    assert graph.config == {"recursion_limit": recursion_limit_for(table_rag_module.MAX_ITERATIONS)}
+    assert result["iterations"] == 1
+    assert result["terminated_at_max"] is False
+    assert graph.config == {"recursion_limit": recursion_limit_for(TableRAGOptions().max_iterations)}
 
 
 def test_table_rag_reports_error_when_no_answer_within_max_iterations(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -69,6 +72,7 @@ def test_table_rag_reports_error_when_no_answer_within_max_iterations(monkeypatc
     result = json.loads(table_rag("Hard question"))
 
     assert result["answer"] is None
+    assert result["terminated_at_max"] is True
     assert result["error"].startswith("No answer within")
 
 

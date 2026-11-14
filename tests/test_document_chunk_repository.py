@@ -149,7 +149,7 @@ def test_build_search_statement_orders_by_cosine_operator_for_hnsw_index() -> No
 
     assert "document_chunks.embedding <=> " in sql
     assert "cosine_distance" not in sql
-    assert "WHERE" not in sql
+    assert "companies.ticker" not in sql.split("WHERE", 1)[1]
 
 
 def test_build_search_statement_filters_only_on_supplied_filings() -> None:
@@ -168,6 +168,45 @@ def test_build_search_statement_restricts_a_quarter_filter_to_quarterly_filings(
     assert "documents.reporting_quarter IN" in sql
     assert "documents.period_type = " in sql
     assert "quarterly" in statement.compile().params.values()
+
+
+def make_strategy_chunk_dto(document_id: int, chunk_index: int, chunking_strategy: str) -> DocumentChunkDTO:
+    dto = make_chunk_dto(document_id, chunk_index)
+    dto.chunking_strategy = chunking_strategy
+    return dto
+
+
+def test_chunks_of_different_strategies_coexist_for_one_document() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    repository = DocumentChunkRepository(session)
+
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "table_aware")])
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "fixed")])
+
+    assert repository.count_by_document_id(document_id, "table_aware") == 1
+    assert repository.count_by_document_id(document_id, "fixed") == 1
+
+
+def test_delete_by_document_id_removes_only_the_given_strategy() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    repository = DocumentChunkRepository(session)
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "table_aware")])
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "fixed")])
+
+    deleted = repository.delete_by_document_id(document_id, "fixed")
+
+    assert deleted == 1
+    assert repository.count_by_document_id(document_id, "fixed") == 0
+    assert repository.count_by_document_id(document_id, "table_aware") == 1
+
+
+def test_build_search_statement_filters_on_the_chunking_strategy() -> None:
+    statement = build_search_statement([0.0] * EMBEDDING_DIMENSIONS, [], [], [], limit=5, chunking_strategy="fixed")
+
+    assert "document_chunks.chunking_strategy = " in compile_postgres(statement)
+    assert "fixed" in statement.compile().params.values()
 
 
 def test_document_repository_list_coverage_counts_chunks_and_filters_by_ticker() -> None:

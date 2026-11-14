@@ -16,6 +16,7 @@ from financial_data_agent.agent.tablerag.graph import build_tablerag_graph, recu
 from financial_data_agent.agent.tablerag.nodes import retrieve as retrieve_node
 from financial_data_agent.agent.tablerag.nodes.decompose import decompose
 from financial_data_agent.agent.tablerag.nodes.sql import run_sql
+from financial_data_agent.agent.tablerag.options import DEFAULT_OPTIONS, TableRAGOptions
 from financial_data_agent.agent.tablerag.parsing import SubQueryAction
 from financial_data_agent.agent.tablerag.state import Citation, MissingFiling, initial_state, union
 from financial_data_agent.db.DTO.company import CompanyDTO
@@ -71,12 +72,15 @@ def stub_retrieval(monkeypatch: pytest.MonkeyPatch, chunks: Sequence[RetrievedCh
     monkeypatch.setattr(retrieve_node, "retrieve_chunks", lambda *args, **kwargs: list(chunks))
 
 
-def run_graph(messages: Iterable[AIMessage], max_iterations: int = 2) -> tuple[list[str], dict[str, Any]]:
+def run_graph(
+    messages: Iterable[AIMessage], max_iterations: int = 2, options: TableRAGOptions = DEFAULT_OPTIONS
+) -> tuple[list[str], dict[str, Any]]:
     graph = build_tablerag_graph(
         session=MagicMock(spec=Session),
         reader_session=make_reader_session(),
         chat_model=GenericFakeChatModel(messages=iter(messages)),
         embedder=MagicMock(spec=Embedder),
+        options=options,
     )
     visited: list[str] = []
     final: dict[str, Any] = {}
@@ -183,3 +187,47 @@ def test_union_drops_items_already_accumulated() -> None:
     second = MissingFiling("MSFT", 2024, 2)
 
     assert union([first], [first, second, second]) == [first, second]
+
+
+def test_tablerag_graph_skips_sql_when_sql_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_retrieval(monkeypatch, [TABLE_CHUNK])
+
+    visited, final = run_graph(
+        [
+            subquery_message("What was Apple's revenue in Q3 2024?", sql="SELECT ticker FROM companies"),
+            AIMessage(content="Revenue was 94,930 million USD."),
+            answer_message("94,930 million USD."),
+        ],
+        options=TableRAGOptions(use_sql=False),
+    )
+
+    assert "sql" not in visited
+    assert final["sql_result"] is None
+
+
+def test_tablerag_graph_returns_no_candidates_when_retrieval_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_retrieval(monkeypatch, [TABLE_CHUNK])
+
+    _, final = run_graph(
+        [
+            subquery_message("Who is the CEO?"),
+            AIMessage(content="Unknown."),
+            answer_message("Unknown."),
+        ],
+        options=TableRAGOptions(use_retrieval=False),
+    )
+
+    assert final["candidates"] == []
+    assert final["reranked"] == []
+    assert final["citations"] == []
+
+
+def test_rerank_none_keeps_the_vector_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_retrieval(monkeypatch, [TEXT_CHUNK, TABLE_CHUNK])
+
+    _, final = run_graph(
+        [subquery_message("Table of revenue"), AIMessage(content="x"), answer_message("x")],
+        options=TableRAGOptions(reranker="none"),
+    )
+
+    assert final["reranked"] == [TEXT_CHUNK, TABLE_CHUNK]

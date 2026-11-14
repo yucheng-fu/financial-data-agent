@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import pytest
+
 from financial_data_agent.ingestion.markdown_chunking import (
     build_heading_path,
     chunk_markdown,
+    chunk_with_strategy,
     estimate_tokens,
     measure_table,
     split_table_segments,
@@ -117,3 +120,19 @@ def test_chunking_empty_markdown_returns_no_chunks() -> None:
 
 def test_estimate_tokens_uses_the_character_heuristic() -> None:
     assert estimate_tokens("a" * 400) == 100
+
+
+def test_table_aware_strategy_matches_chunk_markdown() -> None:
+    assert chunk_with_strategy(FILING, "table_aware") == chunk_markdown(FILING)
+
+
+def test_fixed_strategy_ignores_headings_and_tables() -> None:
+    chunks = chunk_with_strategy(FILING, "fixed")
+
+    assert all(chunk.heading_path is None and not chunk.is_table for chunk in chunks)
+    assert [chunk.index for chunk in chunks] == list(range(len(chunks)))
+
+
+def test_unknown_strategy_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Unknown chunking strategy"):
+        chunk_with_strategy(FILING, "nonsense")

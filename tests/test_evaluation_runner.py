@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.language_models import GenericFakeChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.messages.ai import UsageMetadata
+
+from financial_data_agent.evaluation.compare import ComparisonError, Run, compare_runs
+from financial_data_agent.evaluation.dataset import Question
+from financial_data_agent.evaluation.experiment import Experiment
+from financial_data_agent.evaluation.judge import Judge, JudgeParseError, parse_verdict
+from financial_data_agent.evaluation.results import REPORT_FILE, RunMeta, load_results
+from financial_data_agent.evaluation.runner import (
+    RateLimitExhaustedError,
+    is_rate_limit_error,
+    run_experiment,
+)
+
+ROWS = {"rows": [{"revenue": 3.87e9}], "truncated": False, "error": None}
+EXPERIMENT = Experiment(name="unit", approach="sql_only", model="m", judge_model="j")
+
+
+class ScriptedModel(GenericFakeChatModel):
+    def bind_tools(self, tools: Sequence[Callable[..., Any]], **kwargs: Any) -> ScriptedModel:
+        return self
+
+
+class FailingModel(ScriptedModel):
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("429 RESOURCE_EXHAUSTED: quota")
+
+
+def query_database(sql: str) -> str:
+    """Run one read-only SQL query.
+
+    Args:
+        sql: The SQL to run.
+
+    Returns:
+        The rows.
+    """
+    return json.dumps(ROWS)
+
+
+def usage(tokens_in: int, tokens_out: int) -> UsageMetadata:
+    return UsageMetadata(input_tokens=tokens_in, output_tokens=tokens_out, total_tokens=tokens_in + tokens_out)
+
+
+def call(call_id: str = "c1") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": "query_database", "args": {"sql": "SELECT 1"}, "id": call_id}],
+        usage_metadata=usage(100, 10),
+    )
+
+
+def answer(text: str) -> AIMessage:
+    return AIMessage(content=text, usage_metadata=usage(120, 20))
+
+
+def verdict(value: int) -> AIMessage:
+    body = json.dumps({"verdict": value, "score": 4, "reasoning": "ok"})
+    return AIMessage(content=body, usage_metadata=usage(50, 5))
+
+
+def closed(question_id: str = "c1") -> Question:
+    return Question.model_validate(
+        {
+            "id": question_id,
+            "question": "NVDA revenue?",
+            "answer": "3.87 billion",
+            "answer_type": "number",
+            "tier": "closed",
+            "source": "sql",
+            "gold_value": 3.87e9,
+            "expected_tools": ["query_database"],
+        }
+    )
+
+
+def broad() -> Question:
+    return Question.model_validate(
+        {"id": "b1", "question": "Largest?", "answer": "NVDA", "answer_type": "text", "tier": "broad", "source": "sql"}
+    )
+
+
+def meta() -> RunMeta:
+    return RunMeta(
+        experiment=EXPERIMENT, dataset_sha256="abc", embedding_model="emb", tools=["query_database"], started_at="t"
+    )
+
+
+def test_closed_numeric_answer_is_graded_without_calling_the_judge(tmp_path: Path) -> None:
+    model = ScriptedModel(messages=iter([call(), answer("Revenue was 3.87 billion USD.")]))
+    judge = Judge(ScriptedModel(messages=iter([])))
+
+    results = run_experiment(meta(), [closed()], tmp_path, model, [query_database], judge)
+
+    result = results[0]
+    assert result.correct is True and result.judge is None
+    assert (result.requests, result.input_tokens, result.output_tokens) == (2, 220, 30)
+    assert result.scores is not None and result.scores.tool_selection_correct is True
+    report = (tmp_path / REPORT_FILE).read_text(encoding="utf-8")
+    assert "| all | 100% (1/1) |" in report and "Revenue was 3.87 billion USD." in report
+
+
+def test_broad_answer_is_graded_by_the_judge_and_its_tokens_are_counted_separately(tmp_path: Path) -> None:
+    model = ScriptedModel(messages=iter([call(), answer("NVDA had the largest revenue.")]))
+    judge = Judge(ScriptedModel(messages=iter([verdict(1)])))
+
+    result = run_experiment(meta(), [broad()], tmp_path, model, [query_database], judge)[0]
+
+    assert result.correct is True
+    assert result.judge is not None and result.judge.score == 4
+    assert (result.judge_requests, result.judge_input_tokens, result.judge_output_tokens) == (1, 50, 5)
+
+
+def test_run_resumes_by_skipping_questions_already_recorded(tmp_path: Path) -> None:
+    first = ScriptedModel(messages=iter([call(), answer("3.87 billion")]))
+    run_experiment(meta(), [closed("c1")], tmp_path, first, [query_database], Judge(ScriptedModel(messages=iter([]))))
+    second = ScriptedModel(messages=iter([call(), answer("3.87 billion")]))
+
+    results = run_experiment(
+        meta(),
+        [closed("c1"), closed("c2")],
+        tmp_path,
+        second,
+        [query_database],
+        Judge(ScriptedModel(messages=iter([]))),
+    )
+
+    assert [r.id for r in results] == ["c1", "c2"]
+    assert [r.id for r in load_results(tmp_path)] == ["c1", "c2"]
+
+
+def test_rate_limit_stops_the_run_but_still_writes_the_report(tmp_path: Path) -> None:
+    judge = Judge(ScriptedModel(messages=iter([])))
+
+    with pytest.raises(RateLimitExhaustedError):
+        run_experiment(meta(), [closed()], tmp_path, FailingModel(messages=iter([])), [query_database], judge)
+
+    assert (tmp_path / REPORT_FILE).exists()
+    assert load_results(tmp_path) == []
+
+
+def test_other_model_errors_are_recorded_and_the_run_continues(tmp_path: Path) -> None:
+    class Broken(ScriptedModel):
+        def _generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise ValueError("boom")
+
+    judge = Judge(ScriptedModel(messages=iter([])))
+
+    result = run_experiment(meta(), [closed()], tmp_path, Broken(messages=iter([])), [query_database], judge)[0]
+
+    assert result.answer is None and result.correct is None
+    assert result.error == "ValueError: boom"
+
+
+def test_step_limit_is_recorded_as_terminated(tmp_path: Path) -> None:
+    model = ScriptedModel(messages=iter([call(f"c{index}") for index in range(20)]))
+    judge = Judge(ScriptedModel(messages=iter([])))
+
+    result = run_experiment(meta(), [closed()], tmp_path, model, [query_database], judge)[0]
+
+    assert result.terminated is True and result.answer is None
+    assert len(result.steps) > 0
+
+
+def test_parse_verdict_accepts_fenced_and_bare_json_and_rejects_garbage() -> None:
+    assert parse_verdict('```json\n{"verdict": 1, "reasoning": "r"}\n```').verdict == 1
+    assert parse_verdict('Sure: {"verdict": 0, "score": 2, "reasoning": "r"}').score == 2
+    with pytest.raises(JudgeParseError):
+        parse_verdict("looks right to me")
+    with pytest.raises(JudgeParseError):
+        parse_verdict('{"verdict": 7, "reasoning": "r"}')
+
+
+def test_is_rate_limit_error_recognises_quota_messages() -> None:
+    assert is_rate_limit_error(RuntimeError("429 Too Many Requests"))
+    assert is_rate_limit_error(RuntimeError("Quota exceeded"))
+    assert not is_rate_limit_error(ValueError("bad sql"))
+
+
+def test_compare_refuses_runs_on_different_datasets_and_tabulates_matching_ones(tmp_path: Path) -> None:
+    model = ScriptedModel(messages=iter([call(), answer("3.87 billion")]))
+    results = run_experiment(
+        meta(), [closed()], tmp_path, model, [query_database], Judge(ScriptedModel(messages=iter([])))
+    )
+    run = Run(meta(), results)
+    other = Run(meta().model_copy(update={"dataset_sha256": "different"}), results)
+
+    table = compare_runs([run, run], ["approach", "chunking"])
+
+    assert "| sql_only | table_aware | 1 | 100% (1/1) |" in table
+    with pytest.raises(ComparisonError, match="dataset_sha256"):
+        compare_runs([run, other], ["approach"])

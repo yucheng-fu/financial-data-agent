@@ -74,10 +74,10 @@ class FakeChunkRepository:
         self.created: list[DocumentChunkDTO] = []
         self.deleted_for: list[int] = []
 
-    def count_by_document_id(self, document_id: int) -> int:
+    def count_by_document_id(self, document_id: int, chunking_strategy: str) -> int:
         return self.existing
 
-    def delete_by_document_id(self, document_id: int) -> int:
+    def delete_by_document_id(self, document_id: int, chunking_strategy: str) -> int:
         self.deleted_for.append(document_id)
         return self.existing
 
@@ -287,3 +287,23 @@ def test_import_document_chunks_route_returns_404_for_an_unknown_company(monkeyp
     )
 
     assert response.status_code == 404
+
+
+def test_import_chunks_chunks_with_the_requested_strategy(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunk_repository = FakeChunkRepository(session=object())
+    service = build_service(monkeypatch, chunk_repository, FakeStorage(), FakeEmbedder())
+
+    service.import_chunks(ticker="AAPL", reporting_year=2026, reporting_quarter=2, chunking_strategy="fixed")
+
+    assert chunk_repository.created
+    assert {dto.chunking_strategy for dto in chunk_repository.created} == {"fixed"}
+    assert not any(dto.is_table for dto in chunk_repository.created)
+
+
+def test_import_route_rejects_an_unknown_chunking_strategy() -> None:
+    response = TestClient(app).post(
+        "/api/v1/document-chunks/import",
+        json={"ticker": "AAPL", "reporting_quarter": 2, "chunking_strategy": "nope"},
+    )
+
+    assert response.status_code == 422
