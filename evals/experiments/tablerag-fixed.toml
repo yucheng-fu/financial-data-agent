@@ -1,0 +1,6 @@
+name = "tablerag-fixed"
+approach = "tablerag"
+chunking = "fixed"
+reranker = "bm25"
+model = "gemini-3-flash"
+judge_model = "gemini-3.5-flash-lite"
