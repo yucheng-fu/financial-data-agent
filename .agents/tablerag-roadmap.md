@@ -147,7 +147,7 @@ Approaches are tool subsets of the one chat graph, so tool selection is comparab
 
 #### 12a — Plumbing
 
-Done. `TableRAG` and `NaiveRAG` are classes whose bound methods are the tools; `TableRAGOptions` carries `use_sql`, `use_retrieval`, `reranker`, `chunking_strategy` and `max_iterations`; `table_rag` reports `iterations` and `terminated_at_max`; the system prompt is built from the bound tools; migration `c4a8e2b6d0f1` adds `document_chunks.chunking_strategy`; `POST /api/v1/document-chunks/import` takes `chunking_strategy`. The decomposition ablation was dropped: it needs a second graph for no current question. `list_available_filings` counts `table_aware` chunks only. The eval corpus is explicit (`evals/corpus.toml`: 16 S&P 500 tickers, reporting year 2019, Q1 to Q4). `evaluation import` loads its companies, filings and metrics; `evaluation run` chunks the corpus with the experiment's `chunking` strategy before the first question, so no chunking step is run by hand.
+Done. `TableRAG` and `NaiveRAG` are classes whose bound methods are the tools; `TableRAGOptions` carries `use_sql`, `use_retrieval`, `reranker`, `chunking_strategy` and `max_iterations`; `table_rag` reports `iterations` and `terminated_at_max`; the system prompt is built from the bound tools; migration `c4a8e2b6d0f1` adds `document_chunks.chunking_strategy`; `POST /api/v1/document-chunks/import` takes `chunking_strategy`. The decomposition ablation was dropped: it needs a second graph for no current question. `list_available_filings` counts `table_aware` chunks only. The eval corpus is explicit (`evals/corpus.toml`: 100 S&P 500 tickers in 11 sector groups, reporting year 2019, Q1 to Q4). `evaluation import` loads its companies, filings and metrics; `evaluation run` chunks the corpus with the experiment's `chunking` strategy before the first question, so no chunking step is run by hand.
 
 Findings that force changes: tools open their own sessions and `table_rag` calls the `lru_cache`d `get_chat_model()`, so the model is fixed per process; `table_rag` discards `history`, `iteration` and `errors`; `SYSTEM_PROMPT` is a constant naming every tool; `build_tablerag_graph` has no ablation flags; `document_chunks` is unique on `(document_id, chunk_index)`, so two strategies collide.
 
@@ -159,7 +159,7 @@ Findings that force changes: tools open their own sessions and `table_rag` calls
 
 #### 12b — Dataset
 
-`generate.py` and the `generate` command build the closed and broad questions from the database and draft the very broad ones for review (`evals/dataset.draft.jsonl`); Questions are limited to the corpus: broad questions compare the corpus groups and name their tickers, and `run` rejects a dataset that expects filings outside the corpus. `evals/dataset.jsonl` does not exist until the corpus is imported and the draft is reviewed.
+`generate.py` and the `generate` command build the whole set from the database by rule, with no model and no human review: the same data and seed give a byte-identical `evals/dataset.jsonl`, which is committed. Questions are limited to the corpus: broad questions compare the corpus groups and name their tickers, and `run` rejects a dataset that expects filings outside the corpus. Broad questions use, per group, the quarter with the most quarterly filings. Very broad questions ask for the revenue tendencies of a group between its first and last such quarter, and their rubric is computed from the stored revenue. `evals/dataset.jsonl` does not exist until the corpus is imported.
 
 `dataset.py`, JSONL in `evals/`: `{id, question, answer, answer_type, tier, source, gold_sql, expected_tools, expected_filings, hops, tags}`, where `source ∈ {sql, text, both}` mirrors the paper's split.
 
@@ -167,7 +167,7 @@ Findings that force changes: tools open their own sessions and `table_rag` calls
 | --- | --- | --- | --- |
 | `closed` | "NVDA revenue, Q2 2020" | read from `financial_metrics` by templates in `generate.py` | `numeric_match`, no judge |
 | `broad` | "Which tech company had the largest revenue in Q3?" | `gold_sql` result set | `sql_execution_match` plus judge |
-| `very_broad` | "What were the general tendencies in 2026?" | reference points and a rubric, LLM-drafted from chunks and reviewed by hand | judge only |
+| `very_broad` | "What were the general tendencies in revenue among the technology companies across 2019?" | a rubric of figures computed from the stored revenue | judge only |
 
 Include the edge cases the schema prompt already handles (a 10-K in the quarter slot, fiscal Q4 change). Deterministic gold answers are where the project beats the paper, which needed two annotators per answer. Free-tier sizing: 10–15 questions, mostly closed and broad.
 
