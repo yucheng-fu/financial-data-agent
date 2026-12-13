@@ -91,7 +91,12 @@ def broad() -> Question:
 
 def meta() -> RunMeta:
     return RunMeta(
-        experiment=EXPERIMENT, dataset_sha256="abc", embedding_model="emb", tools=["query_database"], started_at="t"
+        experiment=EXPERIMENT,
+        dataset_sha256="abc",
+        corpus_sha256="corp",
+        embedding_model="emb",
+        tools=["query_database"],
+        started_at="t",
     )
 
 
@@ -197,5 +202,8 @@ def test_compare_refuses_runs_on_different_datasets_and_tabulates_matching_ones(
     table = compare_runs([run, run], ["approach", "chunking"])
 
     assert "| sql_only | table_aware | 1 | 100% (1/1) |" in table
+    different_corpus = Run(meta().model_copy(update={"corpus_sha256": "other-corpus"}), results)
     with pytest.raises(ComparisonError, match="dataset_sha256"):
         compare_runs([run, other], ["approach"])
+    with pytest.raises(ComparisonError, match="corpus_sha256"):
+        compare_runs([run, different_corpus], ["approach"])
