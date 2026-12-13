@@ -11,8 +11,6 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-from financial_data_agent.constants import DEFAULT_CHUNKING_STRATEGY
-
 # revision identifiers, used by Alembic.
 revision: str = "c4a8e2b6d0f1"
 down_revision: str | Sequence[str] | None = "5e8a2f7c1b94"
@@ -24,7 +22,7 @@ def upgrade() -> None:
     """Upgrade schema."""
     op.add_column(
         "document_chunks",
-        sa.Column("chunking_strategy", sa.String(length=50), server_default=DEFAULT_CHUNKING_STRATEGY, nullable=False),
+        sa.Column("chunking_strategy", sa.String(length=50), server_default="table_aware", nullable=False),
     )
     op.drop_constraint("uq_document_chunks_document_id_chunk_index", "document_chunks", type_="unique")
     op.create_unique_constraint(

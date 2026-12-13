@@ -49,13 +49,15 @@ ACQUIRE_TWO_ROW = (
 PROMPT_OUTRO = """\
 The database holds only the filings imported so far, so a result covering few companies or periods is expected.
 Answer as soon as a result gives you the data you need, and say which companies and periods it covers.
-Do not re-run a call to double-check it. Write PostgreSQL against this schema:
-
-"""
+Do not re-run a call to double-check it."""
+SCHEMA_LEAD = " Write PostgreSQL against this schema:\n\n"
 
 
 def build_system_prompt(tool_names: Collection[str], schema: str) -> str:
     """Compose the system prompt, describing only the tools the model can call.
+
+    The two-row rule and the schema go only to a model that can write SQL; without `query_database` they
+    describe work it has no tool to do.
 
     Args:
         tool_names: Names of the tools bound to the model.
@@ -68,7 +70,10 @@ def build_system_prompt(tool_names: Collection[str], schema: str) -> str:
     skipped = [name for name in ("list_available_filings", "table_rag") if name in tool_names]
     skip_clause = f", without {' or '.join(skipped)}" if skipped else ""
     acquire = ACQUIRE_TWO_ROW if "acquire_filing" in tool_names else ""
-    return f"{PROMPT_INTRO}{guides}\n{TWO_ROW_RULE}{skip_clause}.{acquire}\n{PROMPT_OUTRO}{schema}"
+    writes_sql = "query_database" in tool_names
+    two_row = f"{TWO_ROW_RULE}{skip_clause}.{acquire}\n" if writes_sql else ""
+    sql = f"{SCHEMA_LEAD}{schema}" if writes_sql else ""
+    return f"{PROMPT_INTRO}{guides}\n{two_row}{PROMPT_OUTRO}{sql}"
 
 
 def call_model(

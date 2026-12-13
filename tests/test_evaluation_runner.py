@@ -5,7 +5,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from langchain_core.exceptions import ModelAPIError, ModelRateLimitError
 from langchain_core.language_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.messages.ai import UsageMetadata
@@ -16,8 +18,8 @@ from financial_data_agent.evaluation.experiment import Experiment
 from financial_data_agent.evaluation.judge import Judge, JudgeParseError, parse_verdict
 from financial_data_agent.evaluation.results import REPORT_FILE, RunMeta, load_results
 from financial_data_agent.evaluation.runner import (
-    RateLimitExhaustedError,
-    is_rate_limit_error,
+    TransientFailureError,
+    is_transient_error,
     run_experiment,
 )
 
@@ -32,7 +34,7 @@ class ScriptedModel(GenericFakeChatModel):
 
 class FailingModel(ScriptedModel):
     def _generate(self, *args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("429 RESOURCE_EXHAUSTED: quota")
+        raise ModelRateLimitError("429 RESOURCE_EXHAUSTED: quota")
 
 
 def query_database(sql: str) -> str:
@@ -143,10 +145,10 @@ def test_run_resumes_by_skipping_questions_already_recorded(tmp_path: Path) -> N
     assert [r.id for r in load_results(tmp_path)] == ["c1", "c2"]
 
 
-def test_rate_limit_stops_the_run_but_still_writes_the_report(tmp_path: Path) -> None:
+def test_a_rate_limit_stops_the_run_but_still_writes_the_report(tmp_path: Path) -> None:
     judge = Judge(ScriptedModel(messages=iter([])))
 
-    with pytest.raises(RateLimitExhaustedError):
+    with pytest.raises(TransientFailureError):
         run_experiment(meta(), [closed()], tmp_path, FailingModel(messages=iter([])), [query_database], judge)
 
     assert (tmp_path / REPORT_FILE).exists()
@@ -185,10 +187,25 @@ def test_parse_verdict_accepts_fenced_and_bare_json_and_rejects_garbage() -> Non
         parse_verdict('{"verdict": 7, "reasoning": "r"}')
 
 
-def test_is_rate_limit_error_recognises_quota_messages() -> None:
-    assert is_rate_limit_error(RuntimeError("429 Too Many Requests"))
-    assert is_rate_limit_error(RuntimeError("Quota exceeded"))
-    assert not is_rate_limit_error(ValueError("bad sql"))
+def test_is_transient_error_recognises_rate_limits_server_errors_and_dropped_connections() -> None:
+    assert is_transient_error(ModelRateLimitError("429 Too Many Requests"))
+    assert is_transient_error(ModelAPIError("503 model overloaded"))
+    assert is_transient_error(httpx.ConnectError("connection reset"))
+    assert not is_transient_error(ValueError("bad sql"))
+    assert not is_transient_error(RuntimeError("429 Too Many Requests"))
+
+
+def test_a_server_error_stops_the_run_instead_of_recording_a_result_that_resume_would_skip(tmp_path: Path) -> None:
+    class Overloaded(ScriptedModel):
+        def _generate(self, *args: Any, **kwargs: Any) -> Any:
+            raise ModelAPIError("503 model overloaded")
+
+    judge = Judge(ScriptedModel(messages=iter([])))
+
+    with pytest.raises(TransientFailureError):
+        run_experiment(meta(), [closed()], tmp_path, Overloaded(messages=iter([])), [query_database], judge)
+
+    assert load_results(tmp_path) == []
 
 
 def test_compare_refuses_runs_on_different_datasets_and_tabulates_matching_ones(tmp_path: Path) -> None:
@@ -207,3 +224,14 @@ def test_compare_refuses_runs_on_different_datasets_and_tabulates_matching_ones(
         compare_runs([run, other], ["approach"])
     with pytest.raises(ComparisonError, match="corpus_sha256"):
         compare_runs([run, different_corpus], ["approach"])
+
+
+def test_compare_names_the_valid_fields_when_group_by_is_not_an_experiment_field(tmp_path: Path) -> None:
+    model = ScriptedModel(messages=iter([call(), answer("3.87 billion")]))
+    results = run_experiment(
+        meta(), [closed()], tmp_path, model, [query_database], Judge(ScriptedModel(messages=iter([])))
+    )
+    run = Run(meta(), results)
+
+    with pytest.raises(ComparisonError, match="unknown group-by field 'nonsense'"):
+        compare_runs([run], ["approach", "nonsense"])

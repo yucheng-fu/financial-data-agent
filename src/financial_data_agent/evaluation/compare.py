@@ -4,11 +4,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from financial_data_agent.evaluation.experiment import TIERS
+from financial_data_agent.evaluation.experiment import TIERS, Experiment
 from financial_data_agent.evaluation.report import correctness, tool_selection
 from financial_data_agent.evaluation.results import META_FILE, QuestionResult, RunMeta, load_meta, load_results
 
-COMPARED_FIELDS = ("dataset_sha256", "embedding_model")
+COMPARED_FIELDS = ("dataset_sha256", "corpus_sha256", "embedding_model")
 
 
 class ComparisonError(Exception):
@@ -57,13 +57,13 @@ def load_run(path: Path) -> Run:
 
 
 def check_comparable(runs: Sequence[Run]) -> None:
-    """Refuse to compare runs that used different data, embeddings or judges.
+    """Refuse to compare runs that used different data, corpora, embeddings or judges.
 
     Args:
         runs: The runs to compare.
 
     Raises:
-        ComparisonError: If the dataset hash, embedding model or judge model differ.
+        ComparisonError: If the dataset hash, corpus hash, embedding model or judge model differ.
     """
     first = runs[0].meta
     for run in runs[1:]:
@@ -87,9 +87,14 @@ def compare_runs(runs: Sequence[Run], group_by: Sequence[str]) -> str:
         The table.
 
     Raises:
-        ComparisonError: If the runs are not comparable.
+        ComparisonError: If the runs are not comparable, or a group-by field is not an experiment field.
     """
     check_comparable(runs)
+    unknown = [field for field in group_by if field not in Experiment.model_fields]
+    if unknown:
+        raise ComparisonError(
+            f"unknown group-by field {unknown[0]!r}; expected one of {sorted(Experiment.model_fields)}"
+        )
     header = [*group_by, "n", "correct", *TIERS, "tool selection", "tokens", "seconds"]
     lines = ["| " + " | ".join(header) + " |", "| " + " | ".join("---" for _ in header) + " |"]
     for run in runs:

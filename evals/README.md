@@ -37,7 +37,7 @@ uv run python -m financial_data_agent.evaluation run --experiment evals/experime
 uv run python -m financial_data_agent.evaluation run --experiment evals/experiments/sql-only.toml --model <model>
 ```
 
-Results are written to `evals/results/<experiment>/<timestamp>/`, including `report.md`. If the model provider's quota ends the run, the command exits with code 2; rerun it to resume where it stopped.
+Results are written to `evals/results/<experiment>/<timestamp>/`, including `report.md`. If the model provider ends the run — an exhausted quota, a 5xx or a dropped connection that outlived the client's own retries — the command exits with code 2; rerun it to resume where it stopped.
 
 ## 4. Compare runs
 

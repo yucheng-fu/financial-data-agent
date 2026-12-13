@@ -101,11 +101,14 @@ class DocumentRepository:
         latest_by_accession = {document.accession_number: document for document in self.session.scalars(statement)}
         return sorted(latest_by_accession.values(), key=lambda document: document.period_of_report)
 
-    def list_coverage(self, ticker: str | None = None) -> list[FilingCoverage]:
+    def list_coverage(
+        self, ticker: str | None = None, chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY
+    ) -> list[FilingCoverage]:
         """Return the stored filings with their chunk counts.
 
         Args:
             ticker: Ticker symbol to restrict the result to, or None for every company.
+            chunking_strategy: Which chunking of the filings to count.
 
         Returns:
             One row per company, reporting period and period type, ordered by ticker then period.
@@ -123,7 +126,7 @@ class DocumentRepository:
                 DocumentChunk,
                 and_(
                     DocumentChunk.document_id == Document.id,
-                    DocumentChunk.chunking_strategy == DEFAULT_CHUNKING_STRATEGY,
+                    DocumentChunk.chunking_strategy == chunking_strategy,
                 ),
             )
             .group_by(Company.ticker, Document.reporting_year, Document.reporting_quarter, Document.period_type)

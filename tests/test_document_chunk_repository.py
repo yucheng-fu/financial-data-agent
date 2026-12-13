@@ -8,7 +8,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from financial_data_agent.constants import CHUNK_FIELDS, EMBEDDING_DIMENSIONS
+from financial_data_agent.constants import CHUNK_FIELDS, DEFAULT_CHUNKING_STRATEGY, EMBEDDING_DIMENSIONS
 from financial_data_agent.db.DTO.company import CompanyDTO
 from financial_data_agent.db.DTO.document import DocumentDTO, FilingCoverage
 from financial_data_agent.db.DTO.document_chunk import DocumentChunkDTO
@@ -44,10 +44,13 @@ def make_document_id(session: Session) -> int:
     return document.id
 
 
-def make_chunk_dto(document_id: int, chunk_index: int, is_table: bool = False) -> DocumentChunkDTO:
+def make_chunk_dto(
+    document_id: int, chunk_index: int, is_table: bool = False, chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY
+) -> DocumentChunkDTO:
     return DocumentChunkDTO(
         document_id=document_id,
         chunk_index=chunk_index,
+        chunking_strategy=chunking_strategy,
         content=f"chunk {chunk_index}",
         is_table=is_table,
         heading_path="Item 2. MD&A > Results of Operations",
@@ -234,3 +237,15 @@ def test_document_repository_list_coverage_counts_chunks_and_filters_by_ticker()
         FilingCoverage("MSFT", 2026, 3, "annual", 0),
     ]
     assert repository.list_coverage("msft") == [FilingCoverage("MSFT", 2026, 3, "annual", 0)]
+
+
+def test_document_repository_list_coverage_counts_only_the_requested_chunking_strategy() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    DocumentChunkRepository(session).create_many(
+        [make_chunk_dto(document_id, index, chunking_strategy="fixed") for index in range(3)]
+    )
+    repository = DocumentRepository(session)
+
+    assert repository.list_coverage() == [FilingCoverage("AAPL", 2026, 2, "quarterly", 0)]
+    assert repository.list_coverage(chunking_strategy="fixed") == [FilingCoverage("AAPL", 2026, 2, "quarterly", 3)]

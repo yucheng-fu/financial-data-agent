@@ -5,6 +5,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
+from langchain_core.exceptions import ModelAPIError, ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 
 from financial_data_agent.evaluation.dataset import Question
@@ -23,24 +25,26 @@ from financial_data_agent.evaluation.results import (
 from financial_data_agent.evaluation.usage import UsageCounter
 from financial_data_agent.services.chat import ChatStep, ChatStepLimitError, answer_question
 
-RATE_LIMIT_MARKERS = ("429", "RESOURCE_EXHAUSTED", "quota")
+TRANSIENT_ERRORS: tuple[type[Exception], ...] = (ModelRateLimitError, ModelAPIError, httpx.TransportError)
 
 
-class RateLimitExhaustedError(Exception):
-    """Raised when the provider refuses further requests, so the run stops and resumes later."""
+class TransientFailureError(Exception):
+    """Raised when the provider cannot serve further requests, so the run stops and resumes later."""
 
 
-def is_rate_limit_error(error: Exception) -> bool:
-    """Tell whether a provider error is a rate limit or quota error, without importing the provider.
+def is_transient_error(error: Exception) -> bool:
+    """Tell whether a provider error is worth retrying rather than recording against the question.
+
+    The provider-neutral `langchain_core` classes cover a 429 (`ModelRateLimitError`) and a 5xx
+    (`ModelAPIError`); a dropped connection arrives as a bare `httpx` transport error.
 
     Args:
         error: The exception raised by a model call.
 
     Returns:
-        Whether its text looks like a 429 or an exhausted quota.
+        Whether the failure is transient.
     """
-    text = str(error)
-    return any(marker.lower() in text.lower() for marker in RATE_LIMIT_MARKERS)
+    return isinstance(error, TRANSIENT_ERRORS)
 
 
 def gold_text(question: Question) -> str:
@@ -73,7 +77,7 @@ def run_question(
         The recorded result. Failures other than rate limits are recorded in `error` rather than raised.
 
     Raises:
-        RateLimitExhaustedError: If the provider refuses a request.
+        TransientFailureError: If the provider refuses a request.
     """
     counter = UsageCounter()
     chat_model.callbacks = [counter]
@@ -90,8 +94,8 @@ def run_question(
     except ChatStepLimitError as limit:
         steps, terminated, error = limit.steps, True, str(limit)
     except Exception as failure:
-        if is_rate_limit_error(failure):
-            raise RateLimitExhaustedError(str(failure)) from failure
+        if is_transient_error(failure):
+            raise TransientFailureError(str(failure)) from failure
         error = f"{type(failure).__name__}: {failure}"
     seconds = time.perf_counter() - started
 
@@ -119,8 +123,8 @@ def run_question(
         except JudgeParseError as failure:
             result.error = f"Judge: {failure}"
         except Exception as failure:
-            if is_rate_limit_error(failure):
-                raise RateLimitExhaustedError(str(failure)) from failure
+            if is_transient_error(failure):
+                raise TransientFailureError(str(failure)) from failure
             raise
         result.judge_requests = judge_counter.requests
         result.judge_input_tokens = judge_counter.input_tokens
@@ -167,7 +171,7 @@ def run_experiment(
         Every result of the run, including those recorded by earlier invocations.
 
     Raises:
-        RateLimitExhaustedError: If the provider refuses a request; call again later to resume.
+        TransientFailureError: If the provider refuses a request; call again later to resume.
     """
     write_meta(run_dir, meta)
     results = load_results(run_dir)

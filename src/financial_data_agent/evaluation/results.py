@@ -73,6 +73,7 @@ class RunMeta(BaseModel):
 
     experiment: Experiment
     dataset_sha256: str
+    corpus_sha256: str
     embedding_model: str
     tools: list[str]
     started_at: str

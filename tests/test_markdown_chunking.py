@@ -44,6 +44,23 @@ def test_measure_table_rejects_a_row_without_a_divider() -> None:
     assert measure_table(lines, 0) == 0
 
 
+def test_measure_table_accepts_a_table_whose_conversion_dropped_the_header_row() -> None:
+    lines = "|:-----------|-------:|\n| Revenue | 90,753 |\n| Net income | 23,636 |".splitlines()
+
+    assert measure_table(lines, 0) == 3
+
+
+def test_measure_table_rejects_a_divider_with_no_rows_under_it() -> None:
+    assert measure_table(["|:-----------|-------:|"], 0) == 0
+
+
+def test_measure_table_accepts_a_dividerless_run_once_it_reaches_the_minimum_rows() -> None:
+    rows = ["| Revenue | 90,753 |", "| Net income | 23,636 |", "| Diluted EPS | 4.99 |"]
+
+    assert measure_table(rows, 0) == 3
+    assert measure_table(rows[:2], 0) == 0
+
+
 def test_split_table_segments_separates_a_table_from_the_prose_around_it() -> None:
     section = f"Intro sentence.\n\n{TABLE}\nClosing sentence."
 

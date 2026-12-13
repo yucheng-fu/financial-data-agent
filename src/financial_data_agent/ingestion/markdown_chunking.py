@@ -13,6 +13,7 @@ from financial_data_agent.constants import (
     HEADER_KEYS,
     HEADERS_TO_SPLIT_ON,
     HEADING_SEPARATOR,
+    MIN_TABLE_ROWS,
     TABLE_DIVIDER_PATTERN,
     TABLE_ROW_PATTERN,
 )
@@ -59,7 +60,9 @@ def build_heading_path(metadata: dict[str, str]) -> str | None:
 def measure_table(lines: Sequence[str], index: int) -> int:
     """Measure the markdown table starting at a line.
 
-    A table is a row line followed by a divider line, then every consecutive row line.
+    A table is a run of consecutive row lines holding a divider in its first or second position. Filings whose
+    conversion drops the header row open with the divider, and those whose conversion emits no divider at all are
+    still a table once the run reaches `MIN_TABLE_ROWS`, which excludes the one- and two-line cells of a cover page.
 
     Args:
         lines: Lines of the section.
@@ -68,16 +71,16 @@ def measure_table(lines: Sequence[str], index: int) -> int:
     Returns:
         The number of lines the table occupies, or 0 if no table starts here.
     """
-    if index + 1 >= len(lines):
-        return 0
     if TABLE_ROW_PATTERN.match(lines[index]) is None:
         return 0
-    if TABLE_DIVIDER_PATTERN.match(lines[index + 1]) is None:
-        return 0
-    length = 2
+    length = 1
     while index + length < len(lines) and TABLE_ROW_PATTERN.match(lines[index + length]) is not None:
         length += 1
-    return length
+    if length < 2:
+        return 0
+    if TABLE_DIVIDER_PATTERN.match(lines[index]) or TABLE_DIVIDER_PATTERN.match(lines[index + 1]):
+        return length
+    return length if length >= MIN_TABLE_ROWS else 0
 
 
 def split_table_segments(text: str) -> list[tuple[str, bool]]:

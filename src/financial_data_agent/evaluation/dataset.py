@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from financial_data_agent.evaluation.corpus import Corpus
 from financial_data_agent.evaluation.experiment import Experiment, Tier
 
 
@@ -80,3 +81,29 @@ def select_questions(dataset: Dataset, experiment: Experiment) -> list[Question]
     if experiment.question_ids is not None:
         selected = [question for question in selected if question.id in experiment.question_ids]
     return selected
+
+
+class CorpusViolationError(Exception):
+    """Raised when questions expect filings outside the evaluation corpus."""
+
+
+def validate_against_corpus(questions: list[Question], corpus: Corpus) -> None:
+    """Require every filing the questions expect to belong to the corpus.
+
+    Args:
+        questions: The questions to check.
+        corpus: The evaluation corpus.
+
+    Raises:
+        CorpusViolationError: Naming the questions that expect a filing outside the corpus.
+    """
+    offenders = sorted(
+        {
+            question.id
+            for question in questions
+            for filing in question.expected_filings
+            if not corpus.covers(filing.ticker, filing.reporting_year, filing.reporting_quarter)
+        }
+    )
+    if offenders:
+        raise CorpusViolationError(f"Questions expect filings outside the corpus: {', '.join(offenders)}")

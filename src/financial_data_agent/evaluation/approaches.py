@@ -8,7 +8,7 @@ from langchain_core.language_models import BaseChatModel
 
 from financial_data_agent.agent.tablerag.options import TableRAGOptions
 from financial_data_agent.api.tools.get_fourth_quarter import get_fourth_quarter
-from financial_data_agent.api.tools.list_available_filings import list_available_filings
+from financial_data_agent.api.tools.list_available_filings import ListAvailableFilings
 from financial_data_agent.api.tools.naive_rag import NaiveRAG
 from financial_data_agent.api.tools.query_database import query_database
 from financial_data_agent.api.tools.table_rag import TableRAG
@@ -70,7 +70,8 @@ def tablerag_tools(experiment: Experiment, dependencies: Dependencies) -> list[C
         chunking_strategy=experiment.chunking,
     )
     table_rag = TableRAG(dependencies.chat_model, dependencies.embedder, options).table_rag
-    return [query_database, table_rag, list_available_filings, get_fourth_quarter]
+    coverage = ListAvailableFilings(experiment.chunking).list_available_filings
+    return [query_database, table_rag, coverage, get_fourth_quarter]
 
 
 APPROACHES: dict[str, ToolFactory] = {

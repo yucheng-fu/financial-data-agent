@@ -1,20 +1,17 @@
 from __future__ import annotations
 
-import json
 import random
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from financial_data_agent.agent.tablerag.parsing import BARE_JSON_PATTERN, FENCED_JSON_PATTERN
 from financial_data_agent.db.models.company import Company
 from financial_data_agent.db.models.document import Document
 from financial_data_agent.db.models.financial_metric import FinancialMetric
+from financial_data_agent.evaluation.corpus import Corpus
 from financial_data_agent.evaluation.dataset import ExpectedFiling, Question
 
 CLOSED_METRICS: dict[str, str] = {
@@ -23,25 +20,18 @@ CLOSED_METRICS: dict[str, str] = {
     "operating_income": "operating income",
     "total_assets": "total assets",
 }
-DEFAULT_SECTOR = "Information Technology"
-SECTOR_SLOT_SQL = """\
-SELECT c.ticker, m.revenue
+GROUP_SLOT_SQL = """SELECT c.ticker, m.revenue
 FROM documents d JOIN companies c ON c.id = d.company_id JOIN financial_metrics m ON m.document_id = d.id
-WHERE c.gics_sector = :sector AND d.reporting_year = :year AND d.reporting_quarter = :quarter
+WHERE c.ticker IN ({tickers}) AND d.reporting_year = :year AND d.reporting_quarter = :quarter
 AND d.period_type = 'quarterly' AND m.revenue IS NOT NULL
-ORDER BY m.revenue DESC"""
-TOP_COMPANY_SQL = SECTOR_SLOT_SQL + " LIMIT 1"
-SECTOR_REVENUE_SQL = """\
-SELECT SUM(m.revenue) AS revenue
+ORDER BY m.revenue DESC, c.ticker"""
+TOP_COMPANY_SQL = GROUP_SLOT_SQL + " LIMIT 1"
+GROUP_REVENUE_SQL = """SELECT SUM(m.revenue) AS revenue
 FROM documents d JOIN companies c ON c.id = d.company_id JOIN financial_metrics m ON m.document_id = d.id
-WHERE c.gics_sector = :sector AND d.reporting_year = :year AND d.reporting_quarter = :quarter
+WHERE c.ticker IN ({tickers}) AND d.reporting_year = :year AND d.reporting_quarter = :quarter
 AND d.period_type = 'quarterly' AND m.revenue IS NOT NULL"""
-VERY_BROAD_PROMPT = """\
-Below are quarterly figures (USD) of several companies in {year}. Write one broad question about the general
-tendencies across these companies in {year}, and a rubric of three short points a correct answer must contain,
-each supported by the figures. Reply with one JSON object: {{"question": "...", "rubric": "1. ... 2. ... 3. ..."}}
-
-{figures}"""
+MIN_GROUP_COMPANIES = 2
+BILLION = 1e9
 
 
 def to_plain(value: Any) -> Any:
@@ -87,11 +77,44 @@ def render_sql(sql: str, **parameters: Any) -> str:
     return sql
 
 
-def closed_questions(session: Session, per_metric: int, seed: int) -> list[Question]:
+def with_tickers(sql: str, tickers: list[str]) -> str:
+    """Put a quoted ticker list into a gold query.
+
+    Args:
+        sql: A query with a `{tickers}` placeholder.
+        tickers: Corpus tickers, which `Corpus` restricts to safe characters.
+
+    Returns:
+        The query with the tickers inlined.
+    """
+    return sql.replace("{tickers}", ", ".join(f"'{ticker}'" for ticker in tickers))
+
+
+def group_slots(session: Session, corpus: Corpus, tickers: list[str]) -> dict[int, list[dict[str, Any]]]:
+    """Rank a group's companies by revenue in each quarter that has enough quarterly filings.
+
+    Args:
+        session: Database session.
+        corpus: The corpus, which sets the year and quarters.
+        tickers: The companies of one group.
+
+    Returns:
+        For each reporting quarter with at least two companies, their (ticker, revenue) rows, largest first.
+    """
+    slots: dict[int, list[dict[str, Any]]] = {}
+    for quarter in corpus.quarters:
+        rows = run_gold_sql(session, with_tickers(GROUP_SLOT_SQL, tickers), year=corpus.reporting_year, quarter=quarter)
+        if len(rows) >= MIN_GROUP_COMPANIES:
+            slots[quarter] = rows
+    return slots
+
+
+def closed_questions(session: Session, corpus: Corpus, per_metric: int, seed: int) -> list[Question]:
     """Build single-metric lookup questions whose gold answer is read from the database.
 
     Args:
         session: Database session.
+        corpus: The corpus the questions are drawn from.
         per_metric: How many questions to draw for each metric.
         seed: Seed of the sampling, so the dataset is reproducible.
 
@@ -106,11 +129,17 @@ def closed_questions(session: Session, per_metric: int, seed: int) -> list[Quest
             select(Company.ticker, Company.name, Document.reporting_year, Document.reporting_quarter, column)
             .join(Document, Document.company_id == Company.id)
             .join(FinancialMetric, FinancialMetric.document_id == Document.id)
-            .where(Document.period_type == "quarterly", column.is_not(None))
+            .where(
+                Document.period_type == "quarterly",
+                column.is_not(None),
+                Company.ticker.in_(corpus.tickers),
+                Document.reporting_year == corpus.reporting_year,
+                Document.reporting_quarter.in_(corpus.quarters),
+            )
             .order_by(Company.ticker, Document.reporting_year, Document.reporting_quarter)
         )
         rows = list(session.execute(statement))
-        for ticker, name, year, quarter, value in rng.sample(rows, min(per_metric, len(rows))):
+        for ticker, name, year, quarter, value in sorted(rng.sample(rows, min(per_metric, len(rows)))):
             questions.append(
                 Question(
                     id=f"closed-{field}-{ticker}-{year}q{quarter}",
@@ -128,125 +157,178 @@ def closed_questions(session: Session, per_metric: int, seed: int) -> list[Quest
     return questions
 
 
-def sector_slots(session: Session, sector: str) -> list[tuple[int, int]]:
-    """List the calendar quarters in which at least two companies of a sector have quarterly revenue.
+def broad_questions(session: Session, corpus: Corpus) -> list[Question]:
+    """Build two cross-company questions per group: the largest company and the combined revenue.
+
+    Each group is asked about the quarter in which most of its companies have a quarterly filing (the earliest
+    on a tie). The question text names those companies, so the answer is unambiguous even when the database
+    holds other filings.
 
     Args:
         session: Database session.
-        sector: GICS sector name.
+        corpus: The corpus whose groups are compared.
 
     Returns:
-        The (year, quarter) slots in order.
-    """
-    statement = (
-        select(Document.reporting_year, Document.reporting_quarter)
-        .join(Company, Document.company_id == Company.id)
-        .join(FinancialMetric, FinancialMetric.document_id == Document.id)
-        .where(Company.gics_sector == sector, Document.period_type == "quarterly", FinancialMetric.revenue.is_not(None))
-        .distinct()
-        .order_by(Document.reporting_year, Document.reporting_quarter)
-    )
-    slots = []
-    for year, quarter in session.execute(statement):
-        if len(run_gold_sql(session, SECTOR_SLOT_SQL, sector=sector, year=year, quarter=quarter)) >= 2:
-            slots.append((year, quarter))
-    return slots
-
-
-def broad_questions(session: Session, sector: str = DEFAULT_SECTOR) -> list[Question]:
-    """Build cross-company questions, one largest-company and one combined-revenue question per quarter.
-
-    Args:
-        session: Database session.
-        sector: GICS sector the questions compare.
-
-    Returns:
-        The questions in quarter order; empty when no quarter has two companies of the sector.
+        The questions in group order; a group without a quarter of at least two companies is skipped.
     """
     questions: list[Question] = []
-    for year, quarter in sector_slots(session, sector):
-        parameters = {"sector": sector, "year": year, "quarter": quarter}
-        slot = f"Q{quarter} {year}"
-        top = run_gold_sql(session, TOP_COMPANY_SQL, **parameters)
-        total = run_gold_sql(session, SECTOR_REVENUE_SQL, **parameters)
-        companies = [row["ticker"] for row in run_gold_sql(session, SECTOR_SLOT_SQL, **parameters)]
+    year = corpus.reporting_year
+    for group, tickers in corpus.groups.items():
+        slots = group_slots(session, corpus, tickers)
+        if not slots:
+            continue
+        quarter = min((-len(rows), quarter) for quarter, rows in slots.items())[1]
+        ranked = slots[quarter]
+        label = group.replace("_", " ")
+        parameters = {"year": year, "quarter": quarter}
+        top_sql = with_tickers(TOP_COMPANY_SQL, tickers)
+        sum_sql = with_tickers(GROUP_REVENUE_SQL, tickers)
+        total = run_gold_sql(session, sum_sql, **parameters)
+        names = ", ".join(sorted(row["ticker"] for row in ranked))
         filings = [
-            ExpectedFiling(ticker=ticker, reporting_year=year, reporting_quarter=quarter) for ticker in companies
+            ExpectedFiling(ticker=row["ticker"], reporting_year=year, reporting_quarter=quarter) for row in ranked
         ]
         questions.append(
             Question(
-                id=f"broad-top-revenue-{year}q{quarter}",
-                question=f"Among {sector} companies, which one had the largest revenue in {slot}?",
-                answer=top[0]["ticker"],
+                id=f"broad-top-revenue-{group}-{year}q{quarter}",
+                question=(
+                    f"Among the {label} companies {names}, which one had the largest revenue in Q{quarter} {year}?"
+                ),
+                answer=ranked[0]["ticker"],
                 answer_type="text",
                 tier="broad",
                 source="sql",
-                gold_sql=render_sql(TOP_COMPANY_SQL, **parameters),
-                gold_rows=top,
+                gold_sql=render_sql(top_sql, **parameters),
+                gold_rows=ranked[:1],
                 expected_tools=["query_database", "table_rag"],
                 expected_filings=filings,
-                tags=["generated", "ranking"],
+                tags=["generated", "ranking", group],
             )
         )
         questions.append(
             Question(
-                id=f"broad-sum-revenue-{year}q{quarter}",
-                question=f"What was the combined revenue of the {sector} companies in {slot}?",
+                id=f"broad-sum-revenue-{group}-{year}q{quarter}",
+                question=f"What was the combined revenue of the {label} companies {names} in Q{quarter} {year}?",
                 answer=f"{total[0]['revenue']:,.0f} USD",
                 answer_type="number",
                 tier="broad",
                 source="sql",
                 gold_value=total[0]["revenue"],
-                gold_sql=render_sql(SECTOR_REVENUE_SQL, **parameters),
+                gold_sql=render_sql(sum_sql, **parameters),
                 gold_rows=total,
                 expected_tools=["query_database", "table_rag"],
                 expected_filings=filings,
-                tags=["generated", "aggregate"],
+                tags=["generated", "aggregate", group],
             )
         )
     return questions
 
 
-def draft_very_broad(session: Session, chat_model: BaseChatModel, year: int) -> Question:
-    """Ask a model to draft one trend question and rubric for a year; the result needs manual review.
+def trend_rubric(first: int, last: int, year: int, before: dict[str, float], after: dict[str, float]) -> str:
+    """Describe how a group's revenue moved between two reporting quarters, as a three-point rubric.
+
+    Args:
+        first: The earlier reporting quarter.
+        last: The later reporting quarter.
+        year: The reporting year.
+        before: Revenue per ticker in the earlier quarter.
+        after: Revenue per ticker in the later quarter, for the same tickers.
+
+    Returns:
+        A numbered rubric with the counts, totals, largest company and fastest and steepest movers.
+    """
+    growth = {ticker: 100 * (after[ticker] - before[ticker]) / before[ticker] for ticker in before}
+    higher = sum(after[ticker] > before[ticker] for ticker in before)
+    total_before, total_after = sum(before.values()), sum(after.values())
+    change = 100 * (total_after - total_before) / total_before
+    largest = max(sorted(after), key=after.__getitem__)
+    fastest = max(sorted(growth), key=growth.__getitem__)
+    slowest = min(sorted(growth), key=growth.__getitem__)
+    points = [
+        f"Comparing the filings reported in Q{first} and Q{last} {year}, {higher} of {len(before)} companies reported "
+        f"higher revenue, and their combined revenue went from ${total_before / BILLION:,.2f} billion to "
+        f"${total_after / BILLION:,.2f} billion ({change:+.1f}%).",
+        f"The largest company by revenue in the Q{last} filings was {largest} "
+        f"(${after[largest] / BILLION:,.2f} billion).",
+        f"The fastest revenue growth was {fastest} ({growth[fastest]:+.1f}%)"
+        + (f" and the steepest decline was {slowest} ({growth[slowest]:+.1f}%)." if growth[slowest] < 0 else "."),
+    ]
+    return " ".join(f"{number}. {point}" for number, point in enumerate(points, start=1))
+
+
+def very_broad_questions(session: Session, corpus: Corpus) -> list[Question]:
+    """Build one tendency question per group, graded against a rubric computed from the stored revenue.
+
+    A group is asked about only if it has quarterly filings in two reporting quarters, for at least two of the
+    same companies. The rubric compares the filings reported in the first and the last such quarter.
 
     Args:
         session: Database session.
-        chat_model: The drafting model.
-        year: Reporting year the question is about.
+        corpus: The corpus whose groups are compared.
 
     Returns:
-        A very broad question tagged `draft`.
-
-    Raises:
-        ValueError: If the model does not reply with the expected JSON.
+        The questions in group order.
     """
-    rows = run_gold_sql(
-        session,
-        "SELECT c.ticker, d.reporting_quarter AS quarter, m.revenue, m.net_income "
-        "FROM documents d JOIN companies c ON c.id = d.company_id JOIN financial_metrics m ON m.document_id = d.id "
-        "WHERE d.reporting_year = :year AND d.period_type = 'quarterly' ORDER BY c.ticker, d.reporting_quarter",
-        year=year,
-    )
-    figures = "\n".join(
-        f"{row['ticker']} Q{row['quarter']}: revenue {row['revenue']}, net income {row['net_income']}" for row in rows
-    )
-    reply = chat_model.invoke([HumanMessage(VERY_BROAD_PROMPT.format(year=year, figures=figures))]).text
-    match = FENCED_JSON_PATTERN.search(reply) or BARE_JSON_PATTERN.search(reply)
-    if match is None:
-        raise ValueError(f"No JSON object in draft reply: {reply!r}")
-    draft = json.loads(match.group(1))
-    return Question(
-        id=f"very-broad-{year}",
-        question=draft["question"],
-        answer=draft["rubric"],
-        answer_type="text",
-        tier="very_broad",
-        source="both",
-        rubric=draft["rubric"],
-        expected_tools=["table_rag", "naive_rag", "query_database"],
-        tags=["draft", "trend"],
-    )
+    questions: list[Question] = []
+    year = corpus.reporting_year
+    for group, tickers in corpus.groups.items():
+        slots = group_slots(session, corpus, tickers)
+        if len(slots) < 2:
+            continue
+        first, last = min(slots), max(slots)
+        before = {row["ticker"]: row["revenue"] for row in slots[first]}
+        after = {row["ticker"]: row["revenue"] for row in slots[last]}
+        shared = sorted(ticker for ticker in before if ticker in after and before[ticker] > 0)
+        if len(shared) < MIN_GROUP_COMPANIES:
+            continue
+        rubric = trend_rubric(
+            first,
+            last,
+            year,
+            {ticker: before[ticker] for ticker in shared},
+            {ticker: after[ticker] for ticker in shared},
+        )
+        questions.append(
+            Question(
+                id=f"very-broad-revenue-trend-{group}-{year}",
+                question=(
+                    f"What were the general tendencies in revenue among the {group.replace('_', ' ')} companies "
+                    f"{', '.join(shared)} across {year}?"
+                ),
+                answer=rubric,
+                answer_type="text",
+                tier="very_broad",
+                source="sql",
+                rubric=rubric,
+                expected_tools=["table_rag", "naive_rag", "query_database"],
+                expected_filings=[
+                    ExpectedFiling(ticker=ticker, reporting_year=year, reporting_quarter=quarter)
+                    for ticker in shared
+                    for quarter in (first, last)
+                ],
+                tags=["generated", "trend", group],
+            )
+        )
+    return questions
+
+
+def generate_dataset(session: Session, corpus: Corpus, per_metric: int, seed: int) -> list[Question]:
+    """Build the whole eval set from the stored filings; the same data and seed give the same questions.
+
+    Args:
+        session: Database session.
+        corpus: The corpus the questions are drawn from.
+        per_metric: How many closed questions to draw for each metric.
+        seed: Seed of the closed-question sampling.
+
+    Returns:
+        The closed, broad and very broad questions, in that order.
+    """
+    return [
+        *closed_questions(session, corpus, per_metric, seed),
+        *broad_questions(session, corpus),
+        *very_broad_questions(session, corpus),
+    ]
 
 
 def write_dataset(path: Path, questions: list[Question]) -> None:

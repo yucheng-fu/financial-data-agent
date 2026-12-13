@@ -29,6 +29,8 @@ CHUNKING_STRATEGIES: dict[str, tuple[int, int]] = {
 }
 NAIVE_RAG_TOP_K = 5
 HEADING_SEPARATOR = " > "
+MIN_TABLE_ROWS = 3
+LLM_MAX_RETRIES = 3
 
 TABLE_ROW_PATTERN = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_DIVIDER_PATTERN = re.compile(r"^\s*\|[\s:|-]*-[\s:|-]*\|\s*$")
