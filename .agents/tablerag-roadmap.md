@@ -188,8 +188,8 @@ Include the edge cases the schema prompt already handles (a 10-K in the quarter 
   name = "tablerag-table-aware-flash"
   approach = "tablerag"          # sql_only | naive_rag | tablerag
   chunking = "table_aware"
-  model = "gemini-3-flash"
-  judge_model = "gemini-3.5-flash-lite"
+  model = "gemini-3-flash-preview"
+  judge_model = "gemini-3-flash-preview"
   reranker = "bm25"              # bm25 | none
   tiers = ["closed", "broad", "very_broad"]
   ```
