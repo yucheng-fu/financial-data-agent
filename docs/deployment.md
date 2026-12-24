@@ -175,3 +175,8 @@ for path in Path('filings-export').rglob('*'):
         storage.save_bytes(path.relative_to('filings-export').as_posix(), path.read_bytes())
 "
 ```
+
+## 10. Dependency quarantine
+`[tool.uv] exclude-newer = "14 days"` in `pyproject.toml` stops uv from resolving any release, direct or transitive, uploaded in the last 14 days. Malicious uploads to PyPI are usually caught and yanked within days, so a release that has survived two weeks is far less likely to be one. uv records the window in `uv.lock` as a rolling span (`exclude-newer-span = "P14D"`), so it moves forward on every re-lock instead of freezing at a date.
+
+The quarantine acts only when a lock is created. `uv sync --locked` in the pipeline installs exactly what `uv.lock` names and never re-resolves. Dependencies are declared as lower bounds (`>=`); `uv.lock` provides reproducibility. An urgent security fix younger than 14 days can be let through for one package with `exclude-newer-package`, leaving the rest quarantined.

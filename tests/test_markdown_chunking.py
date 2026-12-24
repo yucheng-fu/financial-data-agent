@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import pytest
+
 from financial_data_agent.ingestion.markdown_chunking import (
     build_heading_path,
     chunk_markdown,
+    chunk_with_strategy,
     estimate_tokens,
     measure_table,
     split_table_segments,
@@ -39,6 +42,23 @@ def test_measure_table_rejects_a_row_without_a_divider() -> None:
     lines = "| Revenue | 90,753 |\n| Net income | 23,636 |".splitlines()
 
     assert measure_table(lines, 0) == 0
+
+
+def test_measure_table_accepts_a_table_whose_conversion_dropped_the_header_row() -> None:
+    lines = "|:-----------|-------:|\n| Revenue | 90,753 |\n| Net income | 23,636 |".splitlines()
+
+    assert measure_table(lines, 0) == 3
+
+
+def test_measure_table_rejects_a_divider_with_no_rows_under_it() -> None:
+    assert measure_table(["|:-----------|-------:|"], 0) == 0
+
+
+def test_measure_table_accepts_a_dividerless_run_once_it_reaches_the_minimum_rows() -> None:
+    rows = ["| Revenue | 90,753 |", "| Net income | 23,636 |", "| Diluted EPS | 4.99 |"]
+
+    assert measure_table(rows, 0) == 3
+    assert measure_table(rows[:2], 0) == 0
 
 
 def test_split_table_segments_separates_a_table_from_the_prose_around_it() -> None:
@@ -117,3 +137,19 @@ def test_chunking_empty_markdown_returns_no_chunks() -> None:
 
 def test_estimate_tokens_uses_the_character_heuristic() -> None:
     assert estimate_tokens("a" * 400) == 100
+
+
+def test_table_aware_strategy_matches_chunk_markdown() -> None:
+    assert chunk_with_strategy(FILING, "table_aware") == chunk_markdown(FILING)
+
+
+def test_fixed_strategy_ignores_headings_and_tables() -> None:
+    chunks = chunk_with_strategy(FILING, "fixed")
+
+    assert all(chunk.heading_path is None and not chunk.is_table for chunk in chunks)
+    assert [chunk.index for chunk in chunks] == list(range(len(chunks)))
+
+
+def test_unknown_strategy_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Unknown chunking strategy"):
+        chunk_with_strategy(FILING, "nonsense")

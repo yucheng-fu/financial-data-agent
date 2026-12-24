@@ -23,7 +23,7 @@ def mentions_metric(text: str) -> bool:
     return any(name in lowered for name in METRIC_NAMES)
 
 
-def route_sql(state: TableRAGState) -> Literal["sql", "intermediate_answer"]:
+def route_sql(state: TableRAGState, use_sql: bool = True) -> Literal["sql", "intermediate_answer"]:
     """Decide whether to run the subquery's SQL.
 
     Replaces the paper's "are there table chunks in the top-N?" test: SQL runs when a reranked
@@ -31,12 +31,13 @@ def route_sql(state: TableRAGState) -> Literal["sql", "intermediate_answer"]:
 
     Args:
         state: The subgraph state after reranking.
+        use_sql: Whether SQL may run at all; False always skips it, for ablation runs.
 
     Returns:
         The next node.
     """
     current = state["current"]
-    if current is None or current.sql is None:
+    if not use_sql or current is None or current.sql is None:
         return "intermediate_answer"
     if any(chunk.is_table for chunk in state["reranked"]) or mentions_metric(current.subquery):
         return "sql"

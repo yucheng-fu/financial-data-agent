@@ -6,7 +6,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import Boolean, ForeignKey, Index, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from financial_data_agent.constants import EMBEDDING_DIMENSIONS, EMBEDDING_INDEX_NAME
+from financial_data_agent.constants import DEFAULT_CHUNKING_STRATEGY, EMBEDDING_DIMENSIONS, EMBEDDING_INDEX_NAME
 from financial_data_agent.db.models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
@@ -25,6 +25,12 @@ class DocumentChunk(TimestampMixin, Base):
 
     chunk_index: Mapped[int] = mapped_column(
         nullable=False,
+    )
+
+    chunking_strategy: Mapped[str] = mapped_column(
+        String(50),
+        nullable=False,
+        server_default=DEFAULT_CHUNKING_STRATEGY,
     )
 
     content: Mapped[str] = mapped_column(
@@ -60,7 +66,9 @@ class DocumentChunk(TimestampMixin, Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_document_id_chunk_index"),
+        UniqueConstraint(
+            "document_id", "chunking_strategy", "chunk_index", name="uq_document_chunks_document_strategy_chunk_index"
+        ),
         Index("ix_document_chunks_document_id", "document_id"),
         Index(
             EMBEDDING_INDEX_NAME,

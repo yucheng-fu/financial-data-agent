@@ -14,8 +14,8 @@ from financial_data_agent.services.fourth_quarter import (
 def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int) -> str:
     """Derive a company's fiscal fourth quarter from the 10-K reported in a calendar quarter.
 
-    Use it when a quarter question names a slot that holds only a 10-K and asks for the change from the previous
-    quarter or for the isolated quarter. It imports the fiscal year's missing 10-Qs, so it can be slow.
+    Use it for any quarter question whose slot holds only a 10-K: the quarter asked for is the fiscal Q4. It
+    imports the fiscal year's missing 10-Qs, so it can be slow.
 
     Args:
         ticker: Ticker symbol of the company.
@@ -24,7 +24,8 @@ def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int)
 
     Returns:
         A `FourthQuarterResponse` as JSON, holding single-quarter figures for the fiscal fourth quarter and the
-        quarter before it, or the error that stopped the call.
+        quarter before it, or `unavailable` when the filings it needs are not stored, or the error that stopped
+        the call.
     """
     try:
         with get_session_factory()() as session:
@@ -35,8 +36,9 @@ def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int)
         IncompleteFiscalYearError,
         FilingNotFoundError,
         DocumentNotFoundError,
-        MetricsExtractionError,
-    ) as error:
+    ) as missing:
+        return FourthQuarterResponse(unavailable=str(missing)).model_dump_json()
+    except MetricsExtractionError as error:
         return FourthQuarterResponse(error=str(error)).model_dump_json()
     return FourthQuarterResponse(
         ticker=result.ticker,

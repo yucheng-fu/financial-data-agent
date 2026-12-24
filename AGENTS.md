@@ -13,6 +13,7 @@ When asked to update the code repository structure, only include the folders, do
 │   └── workflows/ - CI and the Vercel deployment pipeline.
 ├── data/ - Generated datasets organized by ticker, year, and quarter.
 ├── docs/ - Project documentation and reference material.
+├── evals/ - Evaluation experiments (TOML), datasets and run reports.
 ├── iac/ - Infrastructure as code.
 │   ├── bootstrap/ - Retired: Bicep templates for the Azure resource group and Terraform state backend.
 │   ├── environments/ - Retired: Azure Terraform root modules, kept for reference.
@@ -34,6 +35,7 @@ When asked to update the code repository structure, only include the folders, do
 │       │   ├── models/ - Database models.
 │       │   ├── repositories/ - Data persistence operations.
 │       │   └── schemas/ - Database-related schemas.
+│       ├── evaluation/ - Evaluation harness: experiments, dataset, metrics, judge, runner, report.
 │       ├── ingestion/ - Data ingestion and acquisition workflows.
 │       ├── migrations/ - Database migration definitions.
 │       │   └── versions/ - Individual migration revisions.

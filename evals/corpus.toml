@@ -1,0 +1,15 @@
+reporting_year = 2019
+quarters = [1, 2, 3, 4]
+
+[groups]
+information_technology = ["AAPL", "MSFT", "NVDA", "AMD", "INTC", "ORCL", "CSCO", "ADBE", "QCOM", "TXN", "IBM", "AVGO", "CRM", "INTU", "AMAT", "MU"]
+communication_services = ["GOOGL", "META", "NFLX", "DIS", "CMCSA", "T", "VZ", "TMUS", "CHTR"]
+consumer_discretionary = ["AMZN", "TSLA", "HD", "MCD", "NKE", "SBUX", "LOW", "TJX", "BKNG", "F"]
+consumer_staples = ["WMT", "PG", "KO", "PEP", "COST", "MDLZ", "CL", "PM", "MO", "KMB"]
+health_care = ["JNJ", "PFE", "MRK", "ABBV", "UNH", "LLY", "TMO", "ABT", "AMGN", "DHR", "GILD"]
+financials = ["JPM", "BAC", "WFC", "GS", "MS", "C", "AXP", "BLK", "SCHW", "USB", "PNC"]
+industrials = ["BA", "CAT", "GE", "HON", "UPS", "LMT", "RTX", "DE", "MMM", "FDX"]
+energy = ["XOM", "CVX", "COP", "SLB", "EOG", "OXY", "PSX", "MPC"]
+utilities = ["NEE", "DUK", "SO", "D", "AEP", "EXC"]
+real_estate = ["PLD", "AMT", "SPG", "EQIX"]
+materials = ["LIN", "SHW", "APD", "ECL", "NEM"]

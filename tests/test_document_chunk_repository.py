@@ -8,7 +8,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from financial_data_agent.constants import CHUNK_FIELDS, EMBEDDING_DIMENSIONS
+from financial_data_agent.constants import CHUNK_FIELDS, DEFAULT_CHUNKING_STRATEGY, EMBEDDING_DIMENSIONS
 from financial_data_agent.db.DTO.company import CompanyDTO
 from financial_data_agent.db.DTO.document import DocumentDTO, FilingCoverage
 from financial_data_agent.db.DTO.document_chunk import DocumentChunkDTO
@@ -44,10 +44,13 @@ def make_document_id(session: Session) -> int:
     return document.id
 
 
-def make_chunk_dto(document_id: int, chunk_index: int, is_table: bool = False) -> DocumentChunkDTO:
+def make_chunk_dto(
+    document_id: int, chunk_index: int, is_table: bool = False, chunking_strategy: str = DEFAULT_CHUNKING_STRATEGY
+) -> DocumentChunkDTO:
     return DocumentChunkDTO(
         document_id=document_id,
         chunk_index=chunk_index,
+        chunking_strategy=chunking_strategy,
         content=f"chunk {chunk_index}",
         is_table=is_table,
         heading_path="Item 2. MD&A > Results of Operations",
@@ -149,7 +152,7 @@ def test_build_search_statement_orders_by_cosine_operator_for_hnsw_index() -> No
 
     assert "document_chunks.embedding <=> " in sql
     assert "cosine_distance" not in sql
-    assert "WHERE" not in sql
+    assert "companies.ticker" not in sql.split("WHERE", 1)[1]
 
 
 def test_build_search_statement_filters_only_on_supplied_filings() -> None:
@@ -168,6 +171,45 @@ def test_build_search_statement_restricts_a_quarter_filter_to_quarterly_filings(
     assert "documents.reporting_quarter IN" in sql
     assert "documents.period_type = " in sql
     assert "quarterly" in statement.compile().params.values()
+
+
+def make_strategy_chunk_dto(document_id: int, chunk_index: int, chunking_strategy: str) -> DocumentChunkDTO:
+    dto = make_chunk_dto(document_id, chunk_index)
+    dto.chunking_strategy = chunking_strategy
+    return dto
+
+
+def test_chunks_of_different_strategies_coexist_for_one_document() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    repository = DocumentChunkRepository(session)
+
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "table_aware")])
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "fixed")])
+
+    assert repository.count_by_document_id(document_id, "table_aware") == 1
+    assert repository.count_by_document_id(document_id, "fixed") == 1
+
+
+def test_delete_by_document_id_removes_only_the_given_strategy() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    repository = DocumentChunkRepository(session)
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "table_aware")])
+    repository.create_many([make_strategy_chunk_dto(document_id, 0, "fixed")])
+
+    deleted = repository.delete_by_document_id(document_id, "fixed")
+
+    assert deleted == 1
+    assert repository.count_by_document_id(document_id, "fixed") == 0
+    assert repository.count_by_document_id(document_id, "table_aware") == 1
+
+
+def test_build_search_statement_filters_on_the_chunking_strategy() -> None:
+    statement = build_search_statement([0.0] * EMBEDDING_DIMENSIONS, [], [], [], limit=5, chunking_strategy="fixed")
+
+    assert "document_chunks.chunking_strategy = " in compile_postgres(statement)
+    assert "fixed" in statement.compile().params.values()
 
 
 def test_document_repository_list_coverage_counts_chunks_and_filters_by_ticker() -> None:
@@ -195,3 +237,15 @@ def test_document_repository_list_coverage_counts_chunks_and_filters_by_ticker()
         FilingCoverage("MSFT", 2026, 3, "annual", 0),
     ]
     assert repository.list_coverage("msft") == [FilingCoverage("MSFT", 2026, 3, "annual", 0)]
+
+
+def test_document_repository_list_coverage_counts_only_the_requested_chunking_strategy() -> None:
+    session = make_session()
+    document_id = make_document_id(session)
+    DocumentChunkRepository(session).create_many(
+        [make_chunk_dto(document_id, index, chunking_strategy="fixed") for index in range(3)]
+    )
+    repository = DocumentRepository(session)
+
+    assert repository.list_coverage() == [FilingCoverage("AAPL", 2026, 2, "quarterly", 0)]
+    assert repository.list_coverage(chunking_strategy="fixed") == [FilingCoverage("AAPL", 2026, 2, "quarterly", 3)]

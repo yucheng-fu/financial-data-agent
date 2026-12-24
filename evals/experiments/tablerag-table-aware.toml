@@ -1,0 +1,6 @@
+name = "tablerag-table-aware"
+approach = "tablerag"
+chunking = "table_aware"
+reranker = "bm25"
+model = "gemini-3-flash-preview"
+judge_model = "gemini-3-flash-preview"

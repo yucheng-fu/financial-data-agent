@@ -77,7 +77,7 @@ Each phase leaves the repo green under `uv run ruff check . && uv run ruff forma
 | 9 | Tools and MCP mount | tools done, MCP mount pending | `mcp` |
 | 10 | Conversation store | dropped | no |
 | 11 | TableRAG tool in chat | done | no |
-| 12 | Evaluation harness | not started | no |
+| 12 | Evaluation harness (12a–12d) | code done; dataset and first runs pending | no |
 | 13 | Client-sent history | not started | no |
 | 14 | Deployed inference and front end | not started | no |
 | 15 | Documentation | not started | no |
@@ -133,15 +133,76 @@ Done. `POST /api/v1/chat` passes `query_database`, `table_rag`, `list_available_
 
 ### Phase 12 — Evaluation harness
 
-Code in `src/financial_data_agent/evaluation/` so ruff, pyrefly and the import path treat it like the rest of the package; data and results in `evals/` at the repo root. Add `evals` to `.dockerignore`.
+Compares RAG **approaches** over a mixed question set, scoring answer correctness and tool-call correctness. Code in `src/financial_data_agent/evaluation/` so ruff, pyrefly and the import path treat it like the rest of the package; data, experiments and results in `evals/` at the repo root. Add `evals` to `.dockerignore`.
 
-- `dataset.py` — JSONL records `{id, question, answer, answer_type, source, scope, gold_sql, hops, tags}`, where `source ∈ {sql, text, both}` mirrors the paper's single-source/multi-source split.
-- `generate.py` — builds the metric half **deterministically** from `financial_metrics` rows via templates, gold answers read straight from the database. This is where the project is better off than the paper, which needed two human annotators per answer. The narrative half is LLM-drafted from chunks for manual review.
-- `metrics.py` — `numeric_match` with tolerance and `exact_match` (no judge, free, reproducible), `sql_execution_match` comparing result sets against `gold_sql`, `retrieval_hit_rate`, plus `iterations`, `terminated_at_max` (the paper's "refusal or exceeding max iteration" bucket) and per-step latency.
-- `judge.py` — the paper's binary 0/1 evaluation prompt (Appendix G), narrative answers only, judge model pinned independently of the model under test. Gemini limits are per model, so a different judge model spends its own quota.
-- `run.py` — `--model` is a first-class axis, so *which model to adopt* is an output of the harness rather than an input to the design. `--no-decomposition`, `--no-sql`, `--no-retrieval` reproduce the paper's Figure 4 ablations; `--reranker bm25|none` settles whether reranking earns its keep.
-- Sized for the free tier: 20 RPD per model allows about four questions a day at five calls each. Keep the dataset to 10–15 questions, mostly metric questions scored without a judge. Runs are sequential (5–10 RPM gains nothing from concurrency), honour `retry-after` on 429, and are resumable — results are stored per question id and completed ids are skipped — so one configuration spans several days. Check in AI Studio whether Gemma 4, listed as free, has higher limits and tool calling; if so it widens the model axis.
-- `compare.py` — a markdown table across runs, refusing to compare runs whose judge model, embedding model or dataset hash differ.
+Approaches are tool subsets of the one chat graph, so tool selection is comparable across them:
+
+| Approach | Tools |
+| --- | --- |
+| `sql_only` | `query_database`, `get_fourth_quarter` |
+| `naive_rag` | new `naive_rag(question)`: vector top-k via `retrieve_chunks`, one answer call, no decomposition, SQL or rerank |
+| `tablerag` | `query_database`, `table_rag`, `list_available_filings`, `get_fourth_quarter`, crossed with a chunking strategy |
+
+`acquire_filing` is excluded: it is a network and database write.
+
+#### 12a — Plumbing
+
+Done. `TableRAG` and `NaiveRAG` are classes whose bound methods are the tools; `TableRAGOptions` carries `use_sql`, `use_retrieval`, `reranker`, `chunking_strategy` and `max_iterations`; `table_rag` reports `iterations` and `terminated_at_max`; the system prompt is built from the bound tools; migration `c4a8e2b6d0f1` adds `document_chunks.chunking_strategy`; `POST /api/v1/document-chunks/import` takes `chunking_strategy`. The decomposition ablation was dropped: it needs a second graph for no current question. `list_available_filings` is a bound method of `ListAvailableFilings`, so it counts the chunks of the experiment's own strategy. The eval corpus is explicit (`evals/corpus.toml`: 100 S&P 500 tickers in 11 sector groups, reporting year 2019, Q1 to Q4). `evaluation import` loads its companies, filings and metrics; `evaluation run` chunks the corpus with the experiment's `chunking` strategy before the first question, so no chunking step is run by hand.
+
+Findings that force changes: tools open their own sessions and `table_rag` calls the `lru_cache`d `get_chat_model()`, so the model is fixed per process; `table_rag` discards `history`, `iteration` and `errors`; `SYSTEM_PROMPT` is a constant naming every tool; `build_tablerag_graph` has no ablation flags; `document_chunks` is unique on `(document_id, chunk_index)`, so two strategies collide.
+
+- A tool factory in `api/tools/` closes over sessions, chat model and embedder; `table_rag` stops calling `get_chat_model()`.
+- `SYSTEM_PROMPT` is built from the bound tool list.
+- `build_tablerag_graph` takes `use_sql`, `use_retrieval` and `reranker` (`bm25|none`); the run returns `iteration` and `terminated_at_max` to the harness.
+- `document_chunks.chunking_strategy`, unique on `(document_id, chunking_strategy, chunk_index)`, by a hand-written migration (trap 6). `search_similar` and `retrieve_chunks` take a strategy. `chunk_markdown` takes a strategy (`table_aware` is today's behaviour, `fixed` is the plain recursive splitter, plus size variants) and `DocumentChunkImportService.import_chunks` passes it through.
+- Ingest several more Information Technology tickers first: `data/` holds only MSFT and NVDA (2019–2020), too few for cross-company questions.
+
+#### 12b — Dataset
+
+`generate.py` and the `generate` command build the whole set from the database by rule, with no model and no human review: the same data and seed give a byte-identical `evals/dataset.jsonl`, which is committed. Questions are limited to the corpus: broad questions compare the corpus groups and name their tickers, and `run` rejects a dataset that expects filings outside the corpus. Broad questions use, per group, the quarter with the most quarterly filings. Very broad questions ask for the revenue tendencies of a group between its first and last such quarter, and their rubric is computed from the stored revenue. `evals/dataset.jsonl` does not exist until the corpus is imported.
+
+`dataset.py`, JSONL in `evals/`: `{id, question, answer, answer_type, tier, source, gold_sql, expected_tools, expected_filings, hops, tags}`, where `source ∈ {sql, text, both}` mirrors the paper's split.
+
+| Tier | Example | Gold | Scored by |
+| --- | --- | --- | --- |
+| `closed` | "NVDA revenue, Q2 2020" | read from `financial_metrics` by templates in `generate.py` | `numeric_match`, no judge |
+| `broad` | "Which tech company had the largest revenue in Q3?" | `gold_sql` result set | `sql_execution_match` plus judge |
+| `very_broad` | "What were the general tendencies in revenue among the technology companies across 2019?" | a rubric of figures computed from the stored revenue | judge only |
+
+Include the edge cases the schema prompt already handles (a 10-K in the quarter slot, fiscal Q4 change). Deterministic gold answers are where the project beats the paper, which needed two annotators per answer. Free-tier sizing: 10–15 questions, mostly closed and broad.
+
+#### 12c — Metrics
+
+`metrics.py`:
+
+- Answer: `numeric_match` (tolerance, unit-normalised), `exact_match`, `sql_execution_match`, `retrieval_hit_rate`.
+- Tool calls: `tool_selection_correct` (the trace against an allowed set per question, so another valid route is not penalised), `no_failed_calls`, `tool_calls_count`.
+- Cost: `iterations`, `terminated_at_max` (the paper's refusal-or-max-iteration bucket), tokens, per-question latency.
+
+#### 12d — Judge, runner, experiments, report
+
+- `judge.py` — binary 0/1 per the paper's Appendix G prompt, plus a rubric score for `very_broad`. The judge sees the question, gold or rubric, the answer and the tool outputs (groundedness). Its model is pinned independently of the model under test; Gemini limits are per model, so it spends its own quota. Validate it on about five hand-labelled answers before trusting it.
+- **Experiments are declarative.** One TOML file per experiment in `evals/experiments/`, read with stdlib `tomllib` and validated by a pydantic `Experiment` model, so no new dependency:
+
+  ```toml
+  name = "tablerag-table-aware-flash"
+  approach = "tablerag"          # sql_only | naive_rag | tablerag
+  chunking = "table_aware"
+  model = "gemini-3-flash-preview"
+  judge_model = "gemini-3-flash-preview"
+  reranker = "bm25"              # bm25 | none
+  tiers = ["closed", "broad", "very_broad"]
+  ```
+
+  A registry maps `approach` to its tool subset, so a new approach is one registry entry and switching what is evaluated is editing or copying a file. The `--no-decomposition`, `--no-sql` and `--no-retrieval` ablations (the paper's Figure 4) are further fields. The resolved experiment is stored with every result.
+- `run.py --experiment <file>` — CLI flags override single fields. Free-tier sizing: 20 RPD per model allows about four questions a day at five calls each. Runs are sequential, honour `retry-after` on 429, and are resumable (completed question ids are skipped), so one configuration spans several days. Check in AI Studio whether Gemma 4, listed as free, has higher limits and tool calling; if so it widens the model axis.
+- **Every run writes a report.** `evals/results/<experiment>/<timestamp>/` holds `results.jsonl` (one record per question) and `report.md`, rendered by `report.py` at the end of the run and refreshed on resume. It contains:
+  - the resolved experiment;
+  - headline scores, overall and per tier: correctness, tool-selection accuracy, failed-call rate;
+  - total input and output tokens (model under test and judge separately), wall-clock time, mean and p95 latency, model requests used against the daily budget;
+  - a per-question table: id, tier, pass or fail, tool trace, tokens, seconds;
+  - each question with its gold answer, the model's answer and the judge's verdict and reasoning, failures first.
+- `compare.py` — a markdown table across runs, groupable by any experiment field, refusing to compare runs whose judge model, embedding model or dataset hash differ.
 
 ### Phase 13 — Client-sent history
 
