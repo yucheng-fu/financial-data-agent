@@ -12,12 +12,11 @@ from langchain_core.exceptions import ModelAPIError, ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 
 from financial_data_agent.agent.chat_graph import (
-    ACQUIRE_TWO_ROW,
+    FOURTH_QUARTER_RULE,
     PROMPT_INTRO,
     PROMPT_OUTRO,
     SCHEMA_LEAD,
     TOOL_GUIDES,
-    TWO_ROW_RULE,
 )
 from financial_data_agent.agent.schema import SCHEMA_NOTES
 from financial_data_agent.agent.tablerag.constants import (
@@ -87,8 +86,7 @@ def run_fingerprint() -> str:
     parts = [
         PROMPT_INTRO,
         TOOL_GUIDES,
-        TWO_ROW_RULE,
-        ACQUIRE_TWO_ROW,
+        FOURTH_QUARTER_RULE,
         PROMPT_OUTRO,
         SCHEMA_LEAD,
         SCHEMA_NOTES,

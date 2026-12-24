@@ -113,15 +113,13 @@ Each company files a 10-K and three 10-Qs a year, and the deadlines mean they no
 
 ### Annual-only slots
 
-A company's 10-K lands in whichever calendar quarter its fiscal year end puts it (NVDA in Q1, MSFT in Q3), and that slot then holds no 10-Q. A quarter question for it has no `quarterly` row to answer with, and the 10-K alone covers a whole year.
+A company's 10-K lands in whichever calendar quarter its fiscal year end puts it (NVDA in Q1, MSFT in Q3), and that slot then holds no 10-Q. A quarter question for it has no `quarterly` row to answer with, and the 10-K alone covers a whole year, so the quarter asked for is the company's fiscal Q4, which no filing holds. Every quarter question for such a slot, plain value or change, is answered from a derived fiscal Q4, never from the `annual` row. The wording is in `SCHEMA_NOTES` in `agent/schema.py`.
 
-The agent answers with two rows from one query: the `annual` row, labelled as the full fiscal year ended `period_of_report`, and the company's latest earlier `quarterly` row, labelled as the quarter ended on its `period_of_report`. This is the one place `period_of_report` is used, to pick the earlier 10-Q; it never places a question in a year or quarter. If the 10-Q is not stored, the agent acquires the filing from the calendar quarter immediately before the 10-K's slot and repeats the query.
-
-Stored 10-Q values are not uniform: `revenue`, `operating_income` and `net_income` cover the quarter, while `operating_cash_flow`, `capital_expenditures` and `free_cash_flow` are year to date. Point-in-time metrics (assets, liabilities, equity, ratios) get the change between the two rows. Income and cash-flow metrics are shown side by side and never subtracted, because a 10-K minus one 10-Q is not a fiscal Q4. The wording is in `SCHEMA_NOTES` in `agent/schema.py`.
+Stored 10-Q values are not uniform: `revenue`, `operating_income` and `net_income` cover the quarter, while `operating_cash_flow`, `capital_expenditures` and `free_cash_flow` are year to date.
 
 ### Fiscal fourth quarter
 
-A question for the change from the previous quarter, or for the isolated quarter, needs a fiscal Q4, which no filing holds. The `get_fourth_quarter` tool (`services/fourth_quarter.py`) derives it deterministically in one call, because the chat step limit leaves room for only a few tool rounds. It takes the slot of the 10-K and uses the three 10-Qs whose `period_of_report` falls within a year before the 10-K's. If fewer than three are stored it imports the three calendar quarters before the 10-K's slot, and it fails if it still does not find exactly three.
+The `get_fourth_quarter` tool (`services/fourth_quarter.py`) derives it deterministically in one call, because the chat step limit leaves room for only a few tool rounds. It takes the slot of the 10-K and uses the three 10-Qs whose `period_of_report` falls within a year before the 10-K's. If fewer than three are stored it imports the three calendar quarters before the 10-K's slot, and it fails if it still does not find exactly three.
 
 | Field group | Fiscal Q4 | Quarter before (Q3) |
 | --- | --- | --- |
@@ -130,4 +128,4 @@ A question for the change from the previous quarter, or for the isolated quarter
 | Point in time (`POINT_IN_TIME_FIELDS`) | the 10-K value | the latest 10-Q value |
 | Share counts | null, not additive | null |
 
-Any null input gives a null output. When the previous quarter of a normal 10-Q slot is itself a fiscal Q4, the agent calls the tool for the 10-K's slot and compares its Q4 with the 10-Q; this path is not covered by an end-to-end test.
+Any null input gives a null output. A missing 10-Q, as in an IPO or spin-off year, makes the tool return `unavailable`, and the agent says the quarter cannot be derived. When the 10-K recasts earlier quarters (discontinued operations, an accounting-standard change), the derived Q4 absorbs the difference from the 10-Qs as originally filed. A 10-K holds no standalone Q4 figure to check against, so this is the best available. When the previous quarter of a normal 10-Q slot is itself a fiscal Q4, the agent calls the tool for the 10-K's slot and compares its Q4 with the 10-Q; this path is not covered by an end-to-end test.

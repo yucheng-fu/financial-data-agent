@@ -10,8 +10,7 @@ def test_system_prompt_for_every_production_tool_names_each_tool() -> None:
 
     for tool in ALL_TOOLS:
         assert f"- {tool}:" in prompt
-    assert "without list_available_filings or table_rag." in prompt
-    assert "call\nacquire_filing once" in prompt
+    assert "call get_fourth_quarter for that slot next, without list_available_filings or table_rag." in prompt
     assert prompt.endswith("SCHEMA")
 
 
@@ -30,10 +29,10 @@ def test_system_prompt_for_naive_rag_describes_only_that_text_tool() -> None:
     assert "table_rag" not in prompt
 
 
-def test_system_prompt_without_a_sql_tool_omits_the_schema_and_the_two_row_rule() -> None:
+def test_system_prompt_without_a_sql_tool_omits_the_schema_and_the_fourth_quarter_rule() -> None:
     prompt = build_system_prompt({"naive_rag"}, "SCHEMA")
 
-    assert "two-row" not in prompt
+    assert "get_fourth_quarter" not in prompt
     assert "SCHEMA" not in prompt
     assert "Write PostgreSQL" not in prompt
     assert prompt.endswith("Do not re-run a call to double-check it.")

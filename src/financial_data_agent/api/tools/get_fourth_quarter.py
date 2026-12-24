@@ -14,8 +14,8 @@ from financial_data_agent.services.fourth_quarter import (
 def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int) -> str:
     """Derive a company's fiscal fourth quarter from the 10-K reported in a calendar quarter.
 
-    Use it when a quarter question names a slot that holds only a 10-K and asks for the change from the previous
-    quarter or for the isolated quarter. It imports the fiscal year's missing 10-Qs, so it can be slow.
+    Use it for any quarter question whose slot holds only a 10-K: the quarter asked for is the fiscal Q4. It
+    imports the fiscal year's missing 10-Qs, so it can be slow.
 
     Args:
         ticker: Ticker symbol of the company.

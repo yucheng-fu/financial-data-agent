@@ -32,20 +32,11 @@ TOOL_GUIDES: dict[str, str] = {
   at most once per period, and then repeat the earlier tool call.""",
     "get_fourth_quarter": (
         "- get_fourth_quarter: single-quarter figures of a derived fiscal Q4, "
-        "only for change or Q4 questions (see the notes)."
+        "for a quarter slot that holds only a 10-K (see the notes)."
     ),
 }
 
-TWO_ROW_RULE = (
-    "If a plain value question returns only a 10-K row, follow the two-row rule in the notes below: run the two-row\n"
-    "query next"
-)
-ACQUIRE_TWO_ROW = (
-    " If the earlier 10-Q is not in the result, call\n"
-    "acquire_filing once for the calendar quarter before the 10-K's slot (Q1 of year Y: ask for Q4 of Y-1), "
-    "then repeat\n"
-    "the two-row query."
-)
+FOURTH_QUARTER_RULE = "If a quarter question returns only a 10-K row, call get_fourth_quarter for that slot next"
 PROMPT_OUTRO = """\
 The database holds only the filings imported so far, so a result covering few companies or periods is expected.
 Answer as soon as a result gives you the data you need, and say which companies and periods it covers.
@@ -56,7 +47,7 @@ SCHEMA_LEAD = " Write PostgreSQL against this schema:\n\n"
 def build_system_prompt(tool_names: Collection[str], schema: str) -> str:
     """Compose the system prompt, describing only the tools the model can call.
 
-    The two-row rule and the schema go only to a model that can write SQL; without `query_database` they
+    The fiscal Q4 rule and the schema go only to a model that can write SQL; without `query_database` they
     describe work it has no tool to do.
 
     Args:
@@ -69,11 +60,11 @@ def build_system_prompt(tool_names: Collection[str], schema: str) -> str:
     guides = "\n".join(guide for name, guide in TOOL_GUIDES.items() if name in tool_names)
     skipped = [name for name in ("list_available_filings", "table_rag") if name in tool_names]
     skip_clause = f", without {' or '.join(skipped)}" if skipped else ""
-    acquire = ACQUIRE_TWO_ROW if "acquire_filing" in tool_names else ""
     writes_sql = "query_database" in tool_names
-    two_row = f"{TWO_ROW_RULE}{skip_clause}.{acquire}\n" if writes_sql else ""
+    derives_q4 = writes_sql and "get_fourth_quarter" in tool_names
+    fourth_quarter = f"{FOURTH_QUARTER_RULE}{skip_clause}.\n" if derives_q4 else ""
     sql = f"{SCHEMA_LEAD}{schema}" if writes_sql else ""
-    return f"{PROMPT_INTRO}{guides}\n{two_row}{PROMPT_OUTRO}{sql}"
+    return f"{PROMPT_INTRO}{guides}\n{fourth_quarter}{PROMPT_OUTRO}{sql}"
 
 
 def call_model(
