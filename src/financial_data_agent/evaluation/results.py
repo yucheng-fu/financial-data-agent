@@ -77,6 +77,7 @@ class RunMeta(BaseModel):
     embedding_model: str
     tools: list[str]
     started_at: str
+    fingerprint: str = ""
 
 
 def load_results(run_dir: Path) -> list[QuestionResult]:

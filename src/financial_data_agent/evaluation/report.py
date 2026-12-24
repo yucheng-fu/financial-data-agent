@@ -47,7 +47,8 @@ def correctness(results: Sequence[QuestionResult]) -> str:
         results: The results to summarise.
 
     Returns:
-        The correct share among the results with a verdict.
+        The correct share among the graded results. An unanswered question is graded wrong; only a result the
+        judge could not grade is left out.
     """
     graded = [result for result in results if result.correct is not None]
     return percent(sum(bool(result.correct) for result in graded), len(graded))
@@ -108,7 +109,8 @@ def render_report(meta: RunMeta, results: Sequence[QuestionResult], total_questi
     lines = [
         f"# Evaluation report - {experiment.name}",
         "",
-        f"Started {meta.started_at}. {len(results)} of {total_questions} questions answered.",
+        f"Started {meta.started_at}. {len(results)} of {total_questions} questions answered, "
+        f"{sum(result.correct is None for result in results)} left ungraded by the judge.",
         "",
         "## 1. Experiment",
         "",
@@ -118,6 +120,7 @@ def render_report(meta: RunMeta, results: Sequence[QuestionResult], total_questi
         f"| embedding_model | {meta.embedding_model} |",
         f"| tools | {', '.join(meta.tools)} |",
         f"| dataset_sha256 | {meta.dataset_sha256[:12]} |",
+        f"| fingerprint | {meta.fingerprint[:12]} |",
         "",
         "## 2. Scores",
         "",

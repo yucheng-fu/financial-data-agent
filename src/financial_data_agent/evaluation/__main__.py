@@ -1,16 +1,17 @@
 from __future__ import annotations
 
 import argparse
+import os
+import pickle
 import sys
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
-import pandas as pd
 from dotenv import load_dotenv
 
 from financial_data_agent.config import get_embedding_cache_dir, get_embedding_model
-from financial_data_agent.constants import SP500_PARQUET_NAME
+from financial_data_agent.constants import CHUNKING_STRATEGIES, DEFAULT_CHUNKING_STRATEGY, JUDGE_TEMPERATURE
 from financial_data_agent.db.database import get_session_factory
 from financial_data_agent.evaluation.approaches import APPROACHES, Dependencies
 from financial_data_agent.evaluation.compare import ComparisonError, compare_runs, load_run
@@ -21,41 +22,40 @@ from financial_data_agent.evaluation.dataset import (
     select_questions,
     validate_against_corpus,
 )
-from financial_data_agent.evaluation.embedding_benchmark import (
-    DEFAULT_MODELS,
-    SAMPLE_FILINGS,
-    benchmark_lexical,
-    benchmark_model,
-    build_sample,
-    finish_results,
-)
-from financial_data_agent.evaluation.embedding_benchmark import render_report as render_embedding_report
 from financial_data_agent.evaluation.experiment import Experiment, load_experiment, with_overrides
 from financial_data_agent.evaluation.generate import generate_dataset, write_dataset
 from financial_data_agent.evaluation.ingest import ensure_chunks, import_corpus, render_outcomes, track_progress
 from financial_data_agent.evaluation.judge import Judge
 from financial_data_agent.evaluation.results import META_FILE, RunMeta, load_meta, load_results
-from financial_data_agent.evaluation.runner import TransientFailureError, run_experiment
+from financial_data_agent.evaluation.retrieval_benchmark import DEFAULT_MODELS, OPTIONAL_MODELS, run_benchmark
+from financial_data_agent.evaluation.retrieval_benchmark import render_report as render_retrieval_report
+from financial_data_agent.evaluation.runner import TransientFailureError, run_experiment, run_fingerprint
 from financial_data_agent.ingestion.embeddings import get_embedder
 from financial_data_agent.ingestion.llm import build_chat_model
+from financial_data_agent.ingestion.storage import build_data_storage
 
 DEFAULT_CORPUS = Path("evals/corpus.toml")
 DEFAULT_DATASET = Path("evals/dataset.jsonl")
 DEFAULT_RESULTS = Path("evals/results")
 TIMESTAMP_FORMAT = "%Y%m%d-%H%M%S"
 RATE_LIMITED_EXIT_CODE = 2
+BENCHMARK_DIR = DEFAULT_RESULTS / "retrieval-benchmark"
+BENCHMARK_FILINGS = 12
+BENCHMARK_STRATEGIES = ("table_aware", "table_aware_small")
+SNAPSHOT_FILE = "result.pkl"
 
 
 def find_run_dir(
-    results_root: Path, experiment: Experiment, dataset_sha256: str, corpus_sha256: str, total: int
+    results_root: Path, experiment: Experiment, dataset_sha256: str, corpus_sha256: str, fingerprint: str, total: int
 ) -> Path:
-    """Pick the run directory: the newest unfinished run of the same experiment and data, otherwise a new one.
+    """Pick the run directory: the newest unfinished run of the same experiment, data and code, otherwise a new one.
 
     Args:
         results_root: Directory holding one subdirectory per experiment name.
         experiment: The resolved experiment.
         dataset_sha256: Hash of the dataset file.
         corpus_sha256: Hash of the corpus file.
+        fingerprint: `run_fingerprint` of the prompts and settings; a run on other prompts is never resumed.
         total: How many questions the experiment covers.
 
     Returns:
@@ -69,6 +69,7 @@ def find_run_dir(
             meta.experiment == experiment
             and meta.dataset_sha256 == dataset_sha256
             and meta.corpus_sha256 == corpus_sha256
+            and meta.fingerprint == fingerprint
         ):
             return (
                 path if len(load_results(path)) < total else experiment_dir / datetime.now().strftime(TIMESTAMP_FORMAT)
@@ -114,7 +115,10 @@ def command_run(arguments: argparse.Namespace) -> int:
             return 1
     chat_model = build_chat_model(experiment.model)
     tools = APPROACHES[experiment.approach](experiment, Dependencies(chat_model, embedder))
-    run_dir = find_run_dir(arguments.results, experiment, dataset.sha256, loaded_corpus.sha256, len(questions))
+    fingerprint = run_fingerprint()
+    run_dir = find_run_dir(
+        arguments.results, experiment, dataset.sha256, loaded_corpus.sha256, fingerprint, len(questions)
+    )
     meta = RunMeta(
         experiment=experiment,
         dataset_sha256=dataset.sha256,
@@ -122,9 +126,17 @@ def command_run(arguments: argparse.Namespace) -> int:
         embedding_model=get_embedding_model(),
         tools=[tool.__name__ for tool in tools],
         started_at=datetime.now().isoformat(timespec="seconds"),
+        fingerprint=fingerprint,
     )
     try:
-        run_experiment(meta, questions, run_dir, chat_model, tools, Judge(build_chat_model(experiment.judge_model)))
+        run_experiment(
+            meta,
+            questions,
+            run_dir,
+            chat_model,
+            tools,
+            Judge(build_chat_model(experiment.judge_model, JUDGE_TEMPERATURE)),
+        )
     except TransientFailureError as error:
         print(f"Provider unavailable ({error}); progress saved. Run the same command again to resume: {run_dir}")
         return RATE_LIMITED_EXIT_CODE
@@ -160,7 +172,9 @@ def command_import(arguments: argparse.Namespace) -> int:
     """
     corpus = load_corpus(arguments.corpus).corpus
     with get_session_factory()() as session:
-        outcomes = track_progress(import_corpus(session, corpus), len(corpus.slots()), "Importing")
+        outcomes = track_progress(
+            import_corpus(session, corpus, force=arguments.force), len(corpus.slots()), "Importing"
+        )
     print(render_outcomes(outcomes))
     return 1 if any(outcome.status == "failed" for outcome in outcomes) else 0
 
@@ -185,10 +199,11 @@ def command_generate(arguments: argparse.Namespace) -> int:
     return 0
 
 
-def command_benchmark_embeddings(arguments: argparse.Namespace) -> int:
-    """Compare embedding models on speed and retrieval quality and write a markdown report.
+def command_benchmark_retrieval(arguments: argparse.Namespace) -> int:
+    """Score retrievers on retrieval quality, speed and truncation, and write a markdown report.
 
-    The first model is the baseline the others are compared with.
+    The production model and chunking strategy are always included, first, as the baseline. The scored result is
+    saved in the cache directory, so `--render-only` can rewrite the report without re-running anything.
 
     Args:
         arguments: The parsed command line.
@@ -196,20 +211,37 @@ def command_benchmark_embeddings(arguments: argparse.Namespace) -> int:
     Returns:
         The process exit code.
     """
-    labels = {spec.label for spec in DEFAULT_MODELS}
-    unknown = [label for label in arguments.models if label not in labels]
+    catalogue = {spec.label: spec for spec in (*DEFAULT_MODELS, *OPTIONAL_MODELS)}
+    unknown = [label for label in arguments.models if label not in catalogue]
     if unknown:
-        print(f"unknown model label {unknown[0]!r}; expected one of {sorted(labels)}", file=sys.stderr)
+        print(f"unknown model label {unknown[0]!r}; expected one of {sorted(catalogue)}", file=sys.stderr)
         return 1
-    companies = pd.read_parquet(arguments.companies)
-    names = dict(zip(companies["Symbol"], companies["Security"], strict=True))
-    sample = build_sample(arguments.data_dir, names, arguments.filings)
-    specs = [spec for spec in DEFAULT_MODELS if not arguments.models or spec.label in arguments.models]
-    results = [benchmark_model(spec, sample, arguments.threads, get_embedding_cache_dir()) for spec in specs]
-    results.append(benchmark_lexical(sample))
-    finish_results(results)
+    snapshot = arguments.cache_dir / SNAPSHOT_FILE
+    if arguments.render_only:
+        if not snapshot.exists():
+            print(f"No saved scores at {snapshot}; run the benchmark first.", file=sys.stderr)
+            return 1
+        result = pickle.loads(snapshot.read_bytes())
+    else:
+        production = DEFAULT_MODELS[0]
+        chosen = dict.fromkeys(arguments.models or [spec.label for spec in DEFAULT_MODELS])
+        specs = [production, *(catalogue[label] for label in chosen if label != production.label)]
+        strategies = list(dict.fromkeys([DEFAULT_CHUNKING_STRATEGY, *arguments.strategies]))
+        with get_session_factory()() as session:
+            result = run_benchmark(
+                session,
+                build_data_storage(),
+                arguments.filings,
+                strategies,
+                specs,
+                arguments.threads,
+                arguments.cache_dir,
+                get_embedding_cache_dir(),
+            )
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        snapshot.write_bytes(pickle.dumps(result))
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
-    arguments.out.write_text(render_embedding_report(results, sample, arguments.threads), encoding="utf-8")
+    arguments.out.write_text(render_retrieval_report(result), encoding="utf-8")
     print(f"Report: {arguments.out}")
     return 0
 
@@ -225,6 +257,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     import_command = commands.add_parser("import", help="import the filings and metrics of the corpus")
     import_command.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
+    import_command.add_argument(
+        "--force", action="store_true", help="re-extract and overwrite the metrics of stored corpus filings"
+    )
     import_command.set_defaults(handler=command_import)
 
     run = commands.add_parser("run", help="run one experiment file")
@@ -245,14 +280,17 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--corpus", type=Path, default=DEFAULT_CORPUS)
     generate.set_defaults(handler=command_generate)
 
-    benchmark = commands.add_parser("benchmark-embeddings", help="compare embedding models on speed and quality")
-    benchmark.add_argument("--models", nargs="*", default=[], help="labels to run; the first model is the baseline")
-    benchmark.add_argument("--threads", type=int, default=4)
-    benchmark.add_argument("--filings", type=int, default=SAMPLE_FILINGS)
-    benchmark.add_argument("--data-dir", type=Path, default=Path("data"))
-    benchmark.add_argument("--companies", type=Path, default=Path("data") / SP500_PARQUET_NAME)
-    benchmark.add_argument("--out", type=Path, default=Path("evals/results/embedding-benchmark/report.md"))
-    benchmark.set_defaults(handler=command_benchmark_embeddings)
+    benchmark = commands.add_parser("benchmark-retrieval", help="score retrievers on quality, speed and truncation")
+    benchmark.add_argument("--models", nargs="*", default=[], help="model labels; the production model is always run")
+    benchmark.add_argument(
+        "--strategies", nargs="+", choices=sorted(CHUNKING_STRATEGIES), default=list(BENCHMARK_STRATEGIES)
+    )
+    benchmark.add_argument("--filings", type=int, default=BENCHMARK_FILINGS)
+    benchmark.add_argument("--threads", type=int, default=os.cpu_count() or 4)
+    benchmark.add_argument("--cache-dir", type=Path, default=BENCHMARK_DIR / "cache")
+    benchmark.add_argument("--out", type=Path, default=BENCHMARK_DIR / "report.md")
+    benchmark.add_argument("--render-only", action="store_true", help="rewrite the report from saved scores")
+    benchmark.set_defaults(handler=command_benchmark_retrieval)
 
     compare = commands.add_parser("compare", help="compare stored runs")
     compare.add_argument("runs", type=Path, nargs="+")

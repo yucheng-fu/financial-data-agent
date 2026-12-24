@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,18 @@ def group_slots(session: Session, corpus: Corpus, tickers: list[str]) -> dict[in
     return slots
 
 
+def long_date(value: date) -> str:
+    """Write a date the way filings name a period end.
+
+    Args:
+        value: The date.
+
+    Returns:
+        The date as, for example, "September 28, 2019".
+    """
+    return f"{value:%B} {value.day}, {value.year}"
+
+
 def closed_questions(session: Session, corpus: Corpus, per_metric: int, seed: int) -> list[Question]:
     """Build single-metric lookup questions whose gold answer is read from the database.
 
@@ -126,7 +139,14 @@ def closed_questions(session: Session, corpus: Corpus, per_metric: int, seed: in
     for field, label in CLOSED_METRICS.items():
         column = getattr(FinancialMetric, field)
         statement = (
-            select(Company.ticker, Company.name, Document.reporting_year, Document.reporting_quarter, column)
+            select(
+                Company.ticker,
+                Company.name,
+                Document.reporting_year,
+                Document.reporting_quarter,
+                Document.period_of_report,
+                column,
+            )
             .join(Document, Document.company_id == Company.id)
             .join(FinancialMetric, FinancialMetric.document_id == Document.id)
             .where(
@@ -139,11 +159,11 @@ def closed_questions(session: Session, corpus: Corpus, per_metric: int, seed: in
             .order_by(Company.ticker, Document.reporting_year, Document.reporting_quarter)
         )
         rows = list(session.execute(statement))
-        for ticker, name, year, quarter, value in sorted(rng.sample(rows, min(per_metric, len(rows)))):
+        for ticker, name, year, quarter, period_end, value in sorted(rng.sample(rows, min(per_metric, len(rows)))):
             questions.append(
                 Question(
                     id=f"closed-{field}-{ticker}-{year}q{quarter}",
-                    question=f"What was {name}'s {label} in Q{quarter} {year}?",
+                    question=f"What was {name}'s {label} for the quarter ended {long_date(period_end)}?",
                     answer=f"{float(value):,.0f} USD",
                     answer_type="number",
                     tier="closed",
@@ -192,7 +212,8 @@ def broad_questions(session: Session, corpus: Corpus) -> list[Question]:
             Question(
                 id=f"broad-top-revenue-{group}-{year}q{quarter}",
                 question=(
-                    f"Among the {label} companies {names}, which one had the largest revenue in Q{quarter} {year}?"
+                    f"Among the {label} companies {names}, which one had the largest revenue in the quarterly filings "
+                    f"they filed in Q{quarter} {year}?"
                 ),
                 answer=ranked[0]["ticker"],
                 answer_type="text",
@@ -208,7 +229,10 @@ def broad_questions(session: Session, corpus: Corpus) -> list[Question]:
         questions.append(
             Question(
                 id=f"broad-sum-revenue-{group}-{year}q{quarter}",
-                question=f"What was the combined revenue of the {label} companies {names} in Q{quarter} {year}?",
+                question=(
+                    f"What was the combined revenue of the {label} companies {names} in the quarterly filings "
+                    f"they filed in Q{quarter} {year}?"
+                ),
                 answer=f"{total[0]['revenue']:,.0f} USD",
                 answer_type="number",
                 tier="broad",
@@ -293,7 +317,7 @@ def very_broad_questions(session: Session, corpus: Corpus) -> list[Question]:
                 id=f"very-broad-revenue-trend-{group}-{year}",
                 question=(
                     f"What were the general tendencies in revenue among the {group.replace('_', ' ')} companies "
-                    f"{', '.join(shared)} across {year}?"
+                    f"{', '.join(shared)} across the quarterly filings they filed in {year}?"
                 ),
                 answer=rubric,
                 answer_type="text",

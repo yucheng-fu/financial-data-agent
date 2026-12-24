@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -9,8 +11,34 @@ import httpx
 from langchain_core.exceptions import ModelAPIError, ModelRateLimitError
 from langchain_core.language_models import BaseChatModel
 
+from financial_data_agent.agent.chat_graph import (
+    ACQUIRE_TWO_ROW,
+    PROMPT_INTRO,
+    PROMPT_OUTRO,
+    SCHEMA_LEAD,
+    TOOL_GUIDES,
+    TWO_ROW_RULE,
+)
+from financial_data_agent.agent.schema import SCHEMA_NOTES
+from financial_data_agent.agent.tablerag.constants import (
+    BM25_B,
+    BM25_K1,
+    MAX_ITERATIONS,
+    RERANK_TOP_K,
+    RETRIEVE_TOP_K,
+    RRF_K,
+)
+from financial_data_agent.agent.tablerag.prompts import DECOMPOSE_PROMPT, INTERMEDIATE_ANSWER_PROMPT, LIMIT_NOTE
+from financial_data_agent.api.tools.naive_rag import NAIVE_RAG_PROMPT
+from financial_data_agent.constants import AGENT_TEMPERATURE, CHAT_RECURSION_LIMIT, JUDGE_TEMPERATURE, NAIVE_RAG_TOP_K
 from financial_data_agent.evaluation.dataset import Question
-from financial_data_agent.evaluation.judge import Judge, JudgeParseError
+from financial_data_agent.evaluation.judge import (
+    JUDGE_PROMPT,
+    NUMERIC_CRITERIA,
+    RUBRIC_CRITERIA,
+    Judge,
+    JudgeParseError,
+)
 from financial_data_agent.evaluation.metrics import needs_judge, score_question
 from financial_data_agent.evaluation.report import render_report
 from financial_data_agent.evaluation.results import (
@@ -45,6 +73,36 @@ def is_transient_error(error: Exception) -> bool:
         Whether the failure is transient.
     """
     return isinstance(error, TRANSIENT_ERRORS)
+
+
+def run_fingerprint() -> str:
+    """Hash every prompt and setting that changes what a run measures.
+
+    Two runs with the same experiment, dataset and corpus still measure different systems when a prompt, a top-k or
+    a temperature differs, so resuming and comparing require this to match too.
+
+    Returns:
+        A SHA-256 hex digest.
+    """
+    parts = [
+        PROMPT_INTRO,
+        TOOL_GUIDES,
+        TWO_ROW_RULE,
+        ACQUIRE_TWO_ROW,
+        PROMPT_OUTRO,
+        SCHEMA_LEAD,
+        SCHEMA_NOTES,
+        DECOMPOSE_PROMPT,
+        LIMIT_NOTE,
+        INTERMEDIATE_ANSWER_PROMPT,
+        NAIVE_RAG_PROMPT,
+        JUDGE_PROMPT,
+        NUMERIC_CRITERIA,
+        RUBRIC_CRITERIA,
+        [MAX_ITERATIONS, RETRIEVE_TOP_K, RERANK_TOP_K, RRF_K, BM25_K1, BM25_B],
+        [NAIVE_RAG_TOP_K, CHAT_RECURSION_LIMIT, AGENT_TEMPERATURE, JUDGE_TEMPERATURE],
+    ]
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def gold_text(question: Question) -> str:
@@ -114,6 +172,7 @@ def run_question(
         error=error,
     )
     if answer is None:
+        result.correct = False
         return result
 
     result.scores = score_question(question, answer, steps, {tool.__name__ for tool in tools})

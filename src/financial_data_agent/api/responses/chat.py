@@ -82,9 +82,10 @@ class AcquireFilingResponse(BaseModel):
 
 
 class FourthQuarterResponse(BaseModel):
-    """The derived fiscal fourth quarter and the quarter before it, or the error that stopped the call.
+    """The derived fiscal fourth quarter and the quarter before it, or why it could not be derived.
 
     `fourth_quarter` and `previous_quarter` hold single-quarter figures; `sources` are the filings behind them.
+    `unavailable` says the filings needed are not stored, which is an answer; `error` says the call itself failed.
     """
 
     ticker: str | None = None
@@ -93,6 +94,7 @@ class FourthQuarterResponse(BaseModel):
     fourth_quarter: dict[str, Decimal | None] | None = None
     previous_quarter: dict[str, Decimal | None] | None = None
     sources: list[CitationResponse] = []
+    unavailable: str | None = None
     error: str | None = None
 
 

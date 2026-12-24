@@ -2,7 +2,9 @@ import re
 
 LOCAL_ENVIRONMENT = "local"
 
-SP500_WIKI_URL = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies#S&P_500_component_stocks"
+SP500_WIKI_URL = (
+    "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies#S&P_500_component_stocks"
+)
 SP500_PARQUET_NAME = "s&p500.parquet"
 SEC_IDENTITY = "MyName my.email@domain.com"
 STORAGE_TIMEOUT_SECONDS = 60
@@ -31,6 +33,8 @@ NAIVE_RAG_TOP_K = 5
 HEADING_SEPARATOR = " > "
 MIN_TABLE_ROWS = 3
 LLM_MAX_RETRIES = 3
+AGENT_TEMPERATURE = 0.2
+JUDGE_TEMPERATURE = 0.0
 
 TABLE_ROW_PATTERN = re.compile(r"^\s*\|.*\|\s*$")
 TABLE_DIVIDER_PATTERN = re.compile(r"^\s*\|[\s:|-]*-[\s:|-]*\|\s*$")
@@ -88,7 +92,11 @@ METRIC_FIELDS: tuple[str, ...] = (
 )
 
 INCOME_FLOW_FIELDS: tuple[str, ...] = ("revenue", "operating_income", "net_income")
-CASH_FLOW_FIELDS: tuple[str, ...] = ("operating_cash_flow", "capital_expenditures", "free_cash_flow")
+CASH_FLOW_FIELDS: tuple[str, ...] = (
+    "operating_cash_flow",
+    "capital_expenditures",
+    "free_cash_flow",
+)
 POINT_IN_TIME_FIELDS: tuple[str, ...] = (
     "total_assets",
     "total_liabilities",

@@ -11,14 +11,17 @@ from financial_data_agent.evaluation.dataset import ExpectedFiling, Question
 from financial_data_agent.services.chat import ChatStep
 
 NUMBER_PATTERN = re.compile(
-    r"(?<![\w.])-?\$?\s?(\d[\d,]*(?:\.\d+)?)\s*(trillion|billion|million|thousand|[tbmk])?\b", re.I
+    r"(?<![\w.])(-)?\$?\s?(\()?(\d[\d,]*(?:\.\d+)?)(\))?\s*(trillion|billion|million|thousand|bn|mn|[tbmk])?\b",
+    re.I,
 )
 SCALES: dict[str, float] = {
     "trillion": 1e12,
     "t": 1e12,
     "billion": 1e9,
+    "bn": 1e9,
     "b": 1e9,
     "million": 1e6,
+    "mn": 1e6,
     "m": 1e6,
     "thousand": 1e3,
     "k": 1e3,
@@ -42,16 +45,29 @@ class QuestionScores(BaseModel):
 def extract_numbers(text: str) -> list[float]:
     """Find the numbers in a text, scaled to units, so "94.9 billion" and "94,930 million" compare equal.
 
+    A leading minus or accounting parentheses, as in "$(167.5) million", make the number negative.
+
     Args:
         text: An answer.
 
     Returns:
-        Every number found, with a trailing scale word applied.
+        Every number found, signed, with a trailing scale word applied.
     """
-    return [
-        float(match.group(1).replace(",", "")) * SCALES.get((match.group(2) or "").lower(), 1.0)
-        for match in NUMBER_PATTERN.finditer(text)
-    ]
+    return [signed_number(match) for match in NUMBER_PATTERN.finditer(text)]
+
+
+def signed_number(match: re.Match[str]) -> float:
+    """Convert one `NUMBER_PATTERN` match to a signed, scaled number.
+
+    Args:
+        match: A match of `NUMBER_PATTERN`.
+
+    Returns:
+        The number, negative when it carries a minus or is wrapped in parentheses.
+    """
+    minus, opening, digits, closing, scale = match.groups()
+    value = float(digits.replace(",", "")) * SCALES.get((scale or "").lower(), 1.0)
+    return -value if minus or (opening and closing) else value
 
 
 def numeric_match(answer: str, gold: float | None, rel_tol: float = 0.005) -> bool | None:
@@ -199,6 +215,9 @@ def tool_selection_correct(
 
 def step_errored(step: ChatStep) -> bool:
     """Tell whether a tool call failed, either before reaching the tool or by the tool's own error.
+
+    A tool that ran and reported absent data has not failed: that is an answer the model can act on, so
+    `unavailable` and `missing` do not count here.
 
     Args:
         step: One tool call.

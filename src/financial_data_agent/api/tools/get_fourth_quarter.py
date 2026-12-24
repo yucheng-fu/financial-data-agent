@@ -24,7 +24,8 @@ def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int)
 
     Returns:
         A `FourthQuarterResponse` as JSON, holding single-quarter figures for the fiscal fourth quarter and the
-        quarter before it, or the error that stopped the call.
+        quarter before it, or `unavailable` when the filings it needs are not stored, or the error that stopped
+        the call.
     """
     try:
         with get_session_factory()() as session:
@@ -35,8 +36,9 @@ def get_fourth_quarter(ticker: str, reporting_year: int, reporting_quarter: int)
         IncompleteFiscalYearError,
         FilingNotFoundError,
         DocumentNotFoundError,
-        MetricsExtractionError,
-    ) as error:
+    ) as missing:
+        return FourthQuarterResponse(unavailable=str(missing)).model_dump_json()
+    except MetricsExtractionError as error:
         return FourthQuarterResponse(error=str(error)).model_dump_json()
     return FourthQuarterResponse(
         ticker=result.ticker,

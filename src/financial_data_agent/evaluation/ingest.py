@@ -28,8 +28,14 @@ from financial_data_agent.services.financial_metrics_import import (
     MetricsExtractionError,
 )
 
-Status = Literal["imported", "present", "no_filing", "failed"]
-STATUS_CELLS: dict[str, str] = {"imported": "new", "present": "ok", "no_filing": "-", "failed": "FAILED"}
+Status = Literal["imported", "updated", "present", "no_filing", "failed"]
+STATUS_CELLS: dict[str, str] = {
+    "imported": "new",
+    "updated": "upd",
+    "present": "ok",
+    "no_filing": "-",
+    "failed": "FAILED",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,25 +49,30 @@ class SlotOutcome:
     detail: str | None = None
 
 
-def import_slot(session: Session, ticker: str, reporting_year: int, reporting_quarter: int) -> SlotOutcome:
-    """Import the filings and metrics of one slot, doing nothing for what is already stored.
+def import_slot(
+    session: Session, ticker: str, reporting_year: int, reporting_quarter: int, force: bool = False
+) -> SlotOutcome:
+    """Import the filings and metrics of one slot, doing nothing for what is already stored unless forced.
 
     Args:
         session: Database session used for persistence.
         ticker: Ticker symbol; the company must already be in the database.
         reporting_year: Calendar year the filings were reported in.
         reporting_quarter: Calendar quarter the filings were reported in.
+        force: Re-extract the metrics of stored filings and overwrite them; stored filings are not downloaded again.
 
     Returns:
-        `present` if everything was already stored, `imported` if something was downloaded, `no_filing` if the SEC
-        has no filing for the slot, otherwise `failed` with the reason.
+        `present` if everything was already stored, `imported` if something was downloaded, `updated` if forced
+        metrics overwrote stored ones, `no_filing` if the SEC has no filing for the slot, otherwise `failed` with the
+        reason.
     """
     company = CompanyRepository(session).get_by_ticker(ticker)
     if company is None:
         return SlotOutcome(ticker, reporting_year, reporting_quarter, "failed", f"{ticker} is not in the database")
     documents = DocumentRepository(session).list_by_period(company.id, reporting_year, reporting_quarter)
     metrics = FinancialMetricRepository(session)
-    if documents and all(metrics.get_by_document_id(document.id) is not None for document in documents):
+    stored = bool(documents) and all(metrics.get_by_document_id(document.id) is not None for document in documents)
+    if stored and not force:
         return SlotOutcome(ticker, reporting_year, reporting_quarter, "present")
     try:
         if not documents:
@@ -71,15 +82,16 @@ def import_slot(session: Session, ticker: str, reporting_year: int, reporting_qu
         return SlotOutcome(ticker, reporting_year, reporting_quarter, "no_filing")
     except (DocumentNotFoundError, MetricsExtractionError) as error:
         return SlotOutcome(ticker, reporting_year, reporting_quarter, "failed", str(error))
-    return SlotOutcome(ticker, reporting_year, reporting_quarter, "imported")
+    return SlotOutcome(ticker, reporting_year, reporting_quarter, "updated" if stored else "imported")
 
 
-def import_corpus(session: Session, corpus: Corpus) -> Iterator[SlotOutcome]:
+def import_corpus(session: Session, corpus: Corpus, force: bool = False) -> Iterator[SlotOutcome]:
     """Import every company, filing and metric set the corpus names; safe to rerun.
 
     Args:
         session: Database session used for persistence.
         corpus: The corpus to import.
+        force: Re-extract and overwrite the metrics of filings that are already stored.
 
     Yields:
         One outcome per slot, as soon as the slot is done. A ticker that is not in the current S&P 500 table fails
@@ -95,7 +107,7 @@ def import_corpus(session: Session, corpus: Corpus) -> Iterator[SlotOutcome]:
                     yield SlotOutcome(*slot, "failed", str(error))
                 continue
         for slot in slots:
-            yield import_slot(session, *slot)
+            yield import_slot(session, *slot, force=force)
 
 
 def ensure_chunks(

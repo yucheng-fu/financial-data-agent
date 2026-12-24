@@ -6,10 +6,10 @@ from langchain_core.language_models import BaseChatModel
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from financial_data_agent.config import get_llm_model
-from financial_data_agent.constants import LLM_MAX_RETRIES
+from financial_data_agent.constants import AGENT_TEMPERATURE, LLM_MAX_RETRIES
 
 
-def build_chat_model(model: str | None = None) -> BaseChatModel:
+def build_chat_model(model: str | None = None, temperature: float = AGENT_TEMPERATURE) -> BaseChatModel:
     """Build a chat model.
 
     The API key is read from `GOOGLE_API_KEY` by the library. `max_retries` makes the SDK retry 408, 429 and
@@ -17,6 +17,7 @@ def build_chat_model(model: str | None = None) -> BaseChatModel:
 
     Args:
         model: The model name, or None for the configured `LLM_MODEL`.
+        temperature: Sampling temperature; the evaluation judge uses `JUDGE_TEMPERATURE`.
 
     Returns:
         A Gemini chat model.
@@ -24,7 +25,7 @@ def build_chat_model(model: str | None = None) -> BaseChatModel:
     Raises:
         RuntimeError: If `model` is None and `LLM_MODEL` is not set.
     """
-    return ChatGoogleGenerativeAI(model=model or get_llm_model(), max_retries=LLM_MAX_RETRIES)
+    return ChatGoogleGenerativeAI(model=model or get_llm_model(), temperature=temperature, max_retries=LLM_MAX_RETRIES)
 
 
 @lru_cache(maxsize=1)

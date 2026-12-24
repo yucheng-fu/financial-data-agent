@@ -8,7 +8,7 @@ from financial_data_agent.evaluation.experiment import TIERS, Experiment
 from financial_data_agent.evaluation.report import correctness, tool_selection
 from financial_data_agent.evaluation.results import META_FILE, QuestionResult, RunMeta, load_meta, load_results
 
-COMPARED_FIELDS = ("dataset_sha256", "corpus_sha256", "embedding_model")
+COMPARED_FIELDS = ("dataset_sha256", "corpus_sha256", "embedding_model", "fingerprint")
 
 
 class ComparisonError(Exception):
