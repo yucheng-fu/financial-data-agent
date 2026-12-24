@@ -1,5 +1,5 @@
 name = "naive-rag-table-aware"
 approach = "naive_rag"
 chunking = "table_aware"
-model = "gemini-3-flash"
+model = "gemini-3-flash-preview"
 judge_model = "gemini-3.5-flash-lite"

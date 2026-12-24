@@ -14,10 +14,11 @@ All commands are run from the repository root.
 
 ## 1. Import the corpus
 
-Downloads the companies, filings and financial metrics named in `corpus.toml`. A progress bar shows each slot as it finishes, then it prints a ticker by quarter table (`new`, `ok` for already stored, `-` for no filing, `FAILED`). Rerun it to resume; stored filings are skipped.
+Downloads the companies, filings and financial metrics named in `corpus.toml`. A progress bar shows each slot as it finishes, then it prints a ticker by quarter table (`new`, `upd` for overwritten metrics, `ok` for already stored, `-` for no filing, `FAILED`). Rerun it to resume; stored filings are skipped. `--force` re-extracts the metrics of every stored corpus filing and overwrites them, without downloading the filings again; regenerate the dataset afterwards.
 
 ```bash
 uv run python -m financial_data_agent.evaluation import
+uv run python -m financial_data_agent.evaluation import --force
 ```
 
 ## 2. Generate the dataset
@@ -47,14 +48,16 @@ Runs are comparable only if they share the dataset, corpus, embedding model and 
 uv run python -m financial_data_agent.evaluation compare evals/results/sql-only evals/results/tablerag-table-aware
 ```
 
-## Compare embedding models
+## 5. Benchmark retrieval
 
-Times several 384-dimension embedding models on a sample of the stored filings and writes `evals/results/embedding-benchmark/report.md`. It downloads the models on first use and takes about 20 minutes.
+Scores embedding models, chunking strategies and retrievers on whether they surface a chunk holding the answer, with their speed and input-limit losses, and writes `evals/results/retrieval-benchmark/report.md`. It needs the database but no API key. Embeddings are cached, so a second run is quick; `--render-only` rewrites the report from the last run's scores.
 
 ```bash
-uv run python -m financial_data_agent.evaluation benchmark-embeddings
+uv run python -m financial_data_agent.evaluation benchmark-retrieval --filings 12
+uv run python -m financial_data_agent.evaluation benchmark-retrieval --render-only
 ```
 
 ## Further reading
 
+- [Evaluation design](../docs/evaluation.md)
 - [Architecture](../docs/architecture.md)

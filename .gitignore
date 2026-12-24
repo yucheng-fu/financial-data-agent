@@ -219,7 +219,7 @@ __marimo__/
 
 # folders
 /data
-/evals/*.jsonl
+/evals/results
 
 # Terraform
 **/.terraform/*
