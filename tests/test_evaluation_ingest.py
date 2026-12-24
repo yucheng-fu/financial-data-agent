@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from financial_data_agent.evaluation import ingest
+from financial_data_agent.evaluation.__main__ import build_parser
 from financial_data_agent.evaluation.corpus import Corpus
 from financial_data_agent.evaluation.ingest import (
     SlotOutcome,
@@ -121,6 +122,41 @@ def test_import_corpus_does_nothing_for_slots_that_are_already_stored(
 
     assert set(statuses(outcomes).values()) == {"present"}
     assert recorder.calls == []
+
+
+def test_forced_import_overwrites_the_metrics_of_stored_slots_without_downloading_filings_again(
+    monkeypatch: pytest.MonkeyPatch, recorder: Recorder
+) -> None:
+    use_database(monkeypatch, companies={"AAPL", "MSFT", "JPM"}, stored_quarters={1, 2})
+
+    outcomes = list(import_corpus(SESSION, CORPUS, force=True))
+
+    assert set(statuses(outcomes).values()) == {"updated"}
+    assert sorted(args for method, args in recorder.calls if method == "import_metrics") == [
+        ("AAPL", 1),
+        ("AAPL", 2),
+        ("JPM", 1),
+        ("JPM", 2),
+        ("MSFT", 1),
+        ("MSFT", 2),
+    ]
+    assert not [call for call in recorder.calls if call[0] == "import_filings"]
+
+
+def test_forced_import_still_downloads_a_missing_filing(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None:
+    use_database(monkeypatch, companies={"AAPL", "MSFT", "JPM"}, stored_quarters={1})
+
+    outcomes = statuses(list(import_corpus(SESSION, CORPUS, force=True)))
+
+    assert outcomes[("AAPL", 1)] == "updated" and outcomes[("AAPL", 2)] == "imported"
+    assert ("import_filings", ("AAPL", 2)) in recorder.calls
+
+
+def test_import_takes_a_force_flag_that_defaults_to_off() -> None:
+    parser = build_parser()
+
+    assert parser.parse_args(["import"]).force is False
+    assert parser.parse_args(["import", "--force"]).force is True
 
 
 def test_import_corpus_records_failures_and_continues(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None:

@@ -55,6 +55,16 @@ def test_numeric_match_accepts_equal_values_in_different_units() -> None:
     assert numeric_match("Revenue was 4.5 billion.", 3.87e9) is False
 
 
+def test_numeric_match_accepts_a_negative_gold_written_with_a_minus_or_in_parentheses() -> None:
+    assert numeric_match("Operating loss was -$167,458,000", -167_458_000) is True
+    assert numeric_match("an operating loss of $(167.5) million", -167_458_000) is True
+    assert numeric_match("operating income of $167.5 million", -167_458_000) is False
+
+
+def test_extract_numbers_reads_bn_and_mn_as_scale_words() -> None:
+    assert extract_numbers("$1.801bn and $250mn") == [1.801e9, 250e6]
+
+
 def test_numeric_match_is_not_applicable_without_gold_or_numbers() -> None:
     assert numeric_match("Revenue was 3 billion", None) is None
     assert numeric_match("I do not know.", 3.87e9) is None
@@ -89,6 +99,14 @@ def test_step_errored_covers_failed_calls_and_tool_errors() -> None:
     assert step_errored(ChatStep("x", {}, "bad arguments", True)) is True
     assert step_errored(query_step([], error="permission denied")) is True
     assert step_errored(query_step([])) is False
+
+
+def test_a_tool_reporting_absent_data_is_not_a_failed_call() -> None:
+    unavailable = json.dumps({"fourth_quarter": None, "unavailable": "No 10-K of AMD reported in 2019 Q4 is stored"})
+    missing = json.dumps({"answer": None, "missing": [{"ticker": "AMD", "year": 2019, "quarter": 4}], "error": None})
+
+    assert step_errored(ChatStep("get_fourth_quarter", {"ticker": "AMD"}, unavailable, False)) is False
+    assert step_errored(ChatStep("table_rag", {"question": "q"}, missing, False)) is False
 
 
 def test_score_question_combines_the_scores_and_decides_on_the_judge() -> None:

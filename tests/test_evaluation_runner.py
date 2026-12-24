@@ -16,7 +16,8 @@ from financial_data_agent.evaluation.compare import ComparisonError, Run, compar
 from financial_data_agent.evaluation.dataset import Question
 from financial_data_agent.evaluation.experiment import Experiment
 from financial_data_agent.evaluation.judge import Judge, JudgeParseError, parse_verdict
-from financial_data_agent.evaluation.results import REPORT_FILE, RunMeta, load_results
+from financial_data_agent.evaluation.report import correctness, render_report
+from financial_data_agent.evaluation.results import REPORT_FILE, QuestionResult, RunMeta, load_results
 from financial_data_agent.evaluation.runner import (
     TransientFailureError,
     is_transient_error,
@@ -155,7 +156,7 @@ def test_a_rate_limit_stops_the_run_but_still_writes_the_report(tmp_path: Path) 
     assert load_results(tmp_path) == []
 
 
-def test_other_model_errors_are_recorded_and_the_run_continues(tmp_path: Path) -> None:
+def test_other_model_errors_are_recorded_as_wrong_and_the_run_continues(tmp_path: Path) -> None:
     class Broken(ScriptedModel):
         def _generate(self, *args: Any, **kwargs: Any) -> Any:
             raise ValueError("boom")
@@ -164,17 +165,18 @@ def test_other_model_errors_are_recorded_and_the_run_continues(tmp_path: Path) -
 
     result = run_experiment(meta(), [closed()], tmp_path, Broken(messages=iter([])), [query_database], judge)[0]
 
-    assert result.answer is None and result.correct is None
+    assert result.answer is None and result.correct is False
     assert result.error == "ValueError: boom"
 
 
-def test_step_limit_is_recorded_as_terminated(tmp_path: Path) -> None:
+def test_step_limit_is_recorded_as_terminated_and_wrong(tmp_path: Path) -> None:
     model = ScriptedModel(messages=iter([call(f"c{index}") for index in range(20)]))
     judge = Judge(ScriptedModel(messages=iter([])))
 
     result = run_experiment(meta(), [closed()], tmp_path, model, [query_database], judge)[0]
 
     assert result.terminated is True and result.answer is None
+    assert result.correct is False
     assert len(result.steps) > 0
 
 
@@ -235,3 +237,12 @@ def test_compare_names_the_valid_fields_when_group_by_is_not_an_experiment_field
 
     with pytest.raises(ComparisonError, match="unknown group-by field 'nonsense'"):
         compare_runs([run], ["approach", "nonsense"])
+
+
+def test_report_counts_an_unanswered_question_as_wrong_and_shows_ungraded_ones() -> None:
+    answered = QuestionResult(id="a", tier="closed", question="q", gold="1", answer="1", correct=True)
+    failed = QuestionResult(id="b", tier="closed", question="q", gold="1", answer=None, correct=False)
+    ungraded = QuestionResult(id="c", tier="broad", question="q", gold="1", answer="x", correct=None)
+
+    assert correctness([answered, failed, ungraded]) == "50% (1/2)"
+    assert "1 left ungraded by the judge" in render_report(meta(), [answered, failed, ungraded], 3)

@@ -201,7 +201,7 @@ def test_quarter_arithmetic_helpers() -> None:
     assert subtract(None, []) is None
 
 
-def test_get_fourth_quarter_tool_returns_json_result_and_error(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_fourth_quarter_tool_reports_figures_or_unstored_filings(monkeypatch: pytest.MonkeyPatch) -> None:
     session = make_session()
     store(session, "NVDA", NVDA_FILINGS)
     monkeypatch.setattr(tool_module, "get_session_factory", lambda: lambda: session)
@@ -214,6 +214,7 @@ def test_get_fourth_quarter_tool_returns_json_result_and_error(monkeypatch: pyte
     assert body["fiscal_year_end"] == "2020-01-26"
     assert len(body["sources"]) == 4
 
-    error_body = json.loads(tool_module.get_fourth_quarter("NVDA", 2015, 1))
-    assert "No 10-K" in error_body["error"]
-    assert error_body["fourth_quarter"] is None
+    missing_body = json.loads(tool_module.get_fourth_quarter("NVDA", 2015, 1))
+    assert "No 10-K" in missing_body["unavailable"]
+    assert missing_body["error"] is None
+    assert missing_body["fourth_quarter"] is None

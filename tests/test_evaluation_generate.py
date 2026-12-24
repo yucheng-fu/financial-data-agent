@@ -82,7 +82,7 @@ def test_closed_questions_use_only_corpus_filings_and_take_the_gold_from_the_dat
     }
     nvda = next(question for question in questions if question.id.endswith("NVDA-2019q2"))
     assert nvda.gold_value == 3.87e9
-    assert nvda.question == "What was NVDA's revenue in Q2 2019?"
+    assert nvda.question == "What was NVDA's revenue for the quarter ended March 31, 2019?"
 
 
 def test_broad_questions_compare_a_group_and_ignore_filings_outside_the_corpus() -> None:
@@ -95,6 +95,7 @@ def test_broad_questions_compare_a_group_and_ignore_filings_outside_the_corpus()
     assert "'NVDA'" in (top.gold_sql or "") and "'AAPL'" not in (top.gold_sql or "")
     assert questions["broad-sum-revenue-technology-2019q2"].gold_value == 36870000000.0
     assert {filing.ticker for filing in top.expected_filings} == {"NVDA", "MSFT"}
+    assert top.question.endswith("in the quarterly filings they filed in Q2 2019?")
 
 
 def test_render_sql_inlines_parameters_and_tickers() -> None:
