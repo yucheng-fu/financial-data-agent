@@ -14,6 +14,7 @@ When asked to update the code repository structure, only include the folders, do
 ├── data/ - Generated datasets organized by ticker, year, and quarter.
 ├── docs/ - Project documentation and reference material.
 ├── evals/ - Evaluation experiments (TOML), datasets and run reports.
+├── frontend/ - TypeScript demo page for the chat API, published to GitHub Pages.
 ├── iac/ - Infrastructure as code.
 │   ├── bootstrap/ - Retired: Bicep templates for the Azure resource group and Terraform state backend.
 │   ├── environments/ - Retired: Azure Terraform root modules, kept for reference.
