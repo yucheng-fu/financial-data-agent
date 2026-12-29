@@ -7,6 +7,7 @@ How `test` and `prod` run on Vercel and Supabase. The commands live in [iac/verc
 | Concern | Service | Owned by |
 | --- | --- | --- |
 | API (FastAPI, whole app) | Vercel Function, Hobby plan, projects `fda-test` and `fda-prod` | Terraform (`modules/vercel-app`) creates the project and its env vars; `vercel.json` sets framework and region; the pipeline uploads the code |
+| Frontend (static page) | Vercel CDN, same project and origin as the API | The pipeline builds `frontend/` into `public/` before uploading |
 | Postgres + pgvector | Supabase projects `fda-test` and `fda-prod` | Terraform (`modules/supabase-postgres`) for the project and connection strings; `migrations/versions/` for the schema |
 | Filings (markdown, S&P 500 parquet) | Supabase Storage, private bucket `bucket-fda-<env>` | Created **by hand**; written by `SupabaseDataStorage` in `ingestion/storage.py` |
 | Terraform state | `terraform/<env>.tfstate` in the same bucket, through its S3 API | Terraform's `s3` backend |
@@ -17,6 +18,7 @@ How `test` and `prod` run on Vercel and Supabase. The commands live in [iac/verc
 flowchart LR
     gh["GitHub Actions"]
     subgraph Vercel
+        cdn["CDN\n(public/, frontend)"]
         fn["Vercel Function\n(FastAPI, arn1)"]
     end
     subgraph Supabase["Supabase project (eu-north-1)"]
@@ -30,6 +32,8 @@ flowchart LR
     gh -->|terraform state, S3 API| bucket
     gh -->|alembic upgrade head| pooler
     gh -->|vercel deploy --prod| fn
+    gh -->|vercel deploy --prod| cdn
+    cdn -->|/api/v1/chat, same origin| fn
     fn --> pooler --> pg
     fn -->|REST, secret key| bucket
     fn --> sec
@@ -151,9 +155,12 @@ checks ─┬─ iac (test) ── migrate (test) ── app (test)
 
 **Migrate database** runs `terraform init` and `terraform output -raw database_url` itself rather than reading a job output. Job outputs are not masked and are readable from the Actions API, so the connection strings stay inside the one job that needs them. It masks them with `::add-mask::` before writing them to `$GITHUB_ENV`, then runs `alembic upgrade head`. `terraform_wrapper` is off in this job, because the wrapper would publish Terraform's stdout as an unmasked step output.
 
-**Deploy app** has two steps:
-1. `vercel link` to the project from the iac job, then `vercel deploy --prod`. This uploads the source and builds on Vercel from `pyproject.toml` and `uv.lock`; the runtime configuration comes from the project's env vars, which Terraform set.
-2. A smoke check, `vercel curl <deployment-url>/api/v1/cow`. Vercel's standard deployment protection puts per-deployment URLs behind a login, and `vercel curl` adds a bypass token, which the CLI creates in the project's settings on first use.
+**Deploy app** has three steps:
+1. `npm ci && npm run build` in `frontend/`. Vite writes the page to `public/` at the repo root, which Vercel's FastAPI preset serves from the CDN at `/`. The page calls `/api/v1/chat` on its own origin, so the API needs no CORS configuration and the build needs no API URL. `public/` is gitignored but not vercelignored, so the CLI uploads it; `frontend/` itself is vercelignored.
+2. `vercel link` to the project from the iac job, then `vercel deploy --prod`. This uploads the source and builds on Vercel from `pyproject.toml` and `uv.lock`; the runtime configuration comes from the project's env vars, which Terraform set.
+3. A smoke check, `vercel curl` on `<deployment-url>/api/v1/cow` and `<deployment-url>/`. Vercel's standard deployment protection puts per-deployment URLs behind a login, and `vercel curl` adds a bypass token, which the CLI creates in the project's settings on first use.
+
+**checks** also builds the frontend, so a TypeScript error fails the pull request.
 
 The app deploy is gated on its migration, so new code never reaches a database that is behind it. What holds prod back is the `prod` GitHub environment's approval, not the test smoke check: the two branches are independent once `checks` passes.
 

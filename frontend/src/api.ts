@@ -30,18 +30,16 @@ export type Outcome =
   | { ok: true; data: ChatResponse }
   | { ok: false; message: string; steps: Step[]; usage: Usage | null };
 
-const API_URL = import.meta.env.VITE_API_URL;
-
 export async function ask(message: string): Promise<Outcome> {
   let response: Response;
   try {
-    response = await fetch(`${API_URL}/api/v1/chat`, {
+    response = await fetch("/api/v1/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
     });
   } catch {
-    return { ok: false, message: "Couldn't reach the API. Check that it is running and allows this origin.", steps: [], usage: null };
+    return { ok: false, message: "Couldn't reach the API. Check that it is running.", steps: [], usage: null };
   }
   const body = await response.json().catch(() => null);
   if (response.ok) return { ok: true, data: body as ChatResponse };
