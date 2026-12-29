@@ -103,9 +103,24 @@ def test_supabase_data_storage_upserts_object_and_returns_blob_name(monkeypatch)
         (
             OBJECT_URL,
             b"# Filing",
-            {"apikey": "sb_secret_key", "Authorization": "Bearer sb_secret_key", "x-upsert": "true"},
+            {
+                "apikey": "sb_secret_key",
+                "Authorization": "Bearer sb_secret_key",
+                "x-upsert": "true",
+                "Content-Type": "text/plain; charset=utf-8",
+            },
         )
     ]
+
+
+def test_supabase_data_storage_public_url_points_at_public_bucket_and_escapes_name() -> None:
+    url = SupabaseDataStorage(SUPABASE_URL, "key", "filings").public_url("ticker=S&P/a.md")
+
+    assert url == f"{SUPABASE_URL}/storage/v1/object/public/filings/ticker%3DS%26P/a.md"
+
+
+def test_local_data_storage_has_no_public_url(tmp_path: Path) -> None:
+    assert LocalDataStorage(tmp_path).public_url(BLOB_NAME) is None
 
 
 def test_supabase_data_storage_escapes_ampersand_in_object_name(monkeypatch) -> None:

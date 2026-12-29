@@ -58,6 +58,17 @@ class DataStorage(Protocol):
         """
         ...
 
+    def public_url(self, blob_name: str) -> str | None:
+        """Return the URL anyone can open the file at.
+
+        Args:
+            blob_name: Relative location of the file.
+
+        Returns:
+            The public URL, or None if the backend has none.
+        """
+        ...
+
 
 class LocalDataStorage:
     """Store ingested data on the local filesystem."""
@@ -115,6 +126,17 @@ class LocalDataStorage:
             raise FileNotFoundError(f"{blob_name} was not found under {self.data_dir}")
         return file_path.read_text(encoding="utf-8")
 
+    def public_url(self, blob_name: str) -> None:
+        """Return no URL, since files on local disk are not served.
+
+        Args:
+            blob_name: Relative location of the file.
+
+        Returns:
+            None.
+        """
+        return None
+
     def _prepare_path(self, blob_name: str) -> Path:
         """Resolve a location under the data directory and create its parents.
 
@@ -141,10 +163,11 @@ class SupabaseDataStorage:
             bucket: Name of the bucket holding the ingested data.
         """
         self.object_url = f"{base_url.rstrip('/')}/storage/v1/object/{bucket}"
+        self.public_object_url = f"{base_url.rstrip('/')}/storage/v1/object/public/{bucket}"
         self.headers = {"apikey": secret_key, "Authorization": f"Bearer {secret_key}"}
 
     def save_text(self, blob_name: str, content: str) -> str:
-        """Upload text content as a UTF-8 encoded object.
+        """Upload text content as a UTF-8 encoded plain-text object, so browsers display it.
 
         Args:
             blob_name: Name of the object.
@@ -153,7 +176,7 @@ class SupabaseDataStorage:
         Returns:
             The name of the uploaded object.
         """
-        return self.save_bytes(blob_name, content.encode("utf-8"))
+        return self._upload(blob_name, content.encode("utf-8"), {"Content-Type": "text/plain; charset=utf-8"})
 
     def save_bytes(self, blob_name: str, content: bytes) -> str:
         """Upload binary content as an object, replacing any existing one.
@@ -164,6 +187,30 @@ class SupabaseDataStorage:
 
         Returns:
             The name of the uploaded object.
+        """
+        return self._upload(blob_name, content, {})
+
+    def public_url(self, blob_name: str) -> str:
+        """Return the object's URL in the public bucket.
+
+        Args:
+            blob_name: Name of the object.
+
+        Returns:
+            The public URL of the object.
+        """
+        return f"{self.public_object_url}/{quote(blob_name)}"
+
+    def _upload(self, blob_name: str, content: bytes, headers: dict[str, str]) -> str:
+        """Upload content as an object, replacing any existing one.
+
+        Args:
+            blob_name: Name of the object.
+            content: Binary content.
+            headers: Extra request headers, such as the content type.
+
+        Returns:
+            The name of the uploaded object.
 
         Raises:
             requests.HTTPError: If the upload is rejected.
@@ -171,7 +218,7 @@ class SupabaseDataStorage:
         response = requests.post(
             self._url(blob_name),
             data=content,
-            headers={**self.headers, "x-upsert": "true"},
+            headers={**self.headers, "x-upsert": "true", **headers},
             timeout=STORAGE_TIMEOUT_SECONDS,
         )
         response.raise_for_status()

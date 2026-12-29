@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import type { Citation, Outcome } from "../api";
-import { COPY_ICON, el } from "../dom";
+import { COPY_ICON, EXTERNAL_ICON, el } from "../dom";
 import { renderTrace } from "./trace";
 
 const FORM_TYPES: Record<string, string> = { quarterly: "10-Q", annual: "10-K" };
@@ -12,20 +12,36 @@ function renderMarkdown(markdown: string): HTMLDivElement {
   return answer;
 }
 
-function renderSources(citations: Citation[]): HTMLUListElement | null {
-  const labels = new Map<string, string>();
+function filingUrl(c: Citation): string {
+  return `/api/v1/filings/${encodeURIComponent(c.ticker)}/${c.reporting_year}/${c.reporting_quarter}/${c.period_type}`;
+}
+
+function renderSource(c: Citation): HTMLAnchorElement {
+  const form = FORM_TYPES[c.period_type] ?? c.period_type;
+  const filed = `filed Q${c.reporting_quarter} ${c.reporting_year}`;
+  const link = el("a", "source");
+  link.href = filingUrl(c);
+  link.target = "_blank";
+  link.rel = "noopener";
+  link.append(el("strong", "", c.ticker), form, el("span", "source-filed", `· ${filed}`));
+  link.insertAdjacentHTML("beforeend", EXTERNAL_ICON);
+  link.setAttribute("aria-label", `Open ${c.ticker} ${form}, ${filed} (new tab)`);
+  if (c.heading_path) link.title = `Cited section: ${c.heading_path}`;
+  return link;
+}
+
+function renderSources(citations: Citation[]): HTMLElement | null {
+  const sources = new Map<string, Citation>();
   for (const c of citations) {
-    const label = `${c.ticker} ${FORM_TYPES[c.period_type] ?? c.period_type}, Q${c.reporting_quarter} ${c.reporting_year}`;
-    if (!labels.has(label)) labels.set(label, c.heading_path ?? "");
+    const key = filingUrl(c);
+    if (!sources.has(key)) sources.set(key, c);
   }
-  if (labels.size === 0) return null;
-  const list = el("ul", "sources");
-  list.setAttribute("aria-label", "Sources");
-  for (const [label, heading] of labels) {
-    const item = list.appendChild(el("li", "", label));
-    if (heading) item.title = heading;
-  }
-  return list;
+  if (sources.size === 0) return null;
+  const section = el("section", "sources");
+  section.append(el("h2", "sources-title", "Sources"));
+  const list = section.appendChild(el("ul"));
+  for (const c of sources.values()) list.appendChild(el("li")).append(renderSource(c));
+  return section;
 }
 
 async function handleCopy(event: MouseEvent): Promise<void> {

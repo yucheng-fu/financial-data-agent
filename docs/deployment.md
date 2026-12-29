@@ -9,8 +9,10 @@ How `test` and `prod` run on Vercel and Supabase. The commands live in [iac/verc
 | API (FastAPI, whole app) | Vercel Function, Hobby plan, projects `fda-test` and `fda-prod` | Terraform (`modules/vercel-app`) creates the project and its env vars; `vercel.json` sets framework and region; the pipeline uploads the code |
 | Frontend (static page) | Vercel CDN, same project and origin as the API | The pipeline builds `frontend/` into `public/` before uploading |
 | Postgres + pgvector | Supabase projects `fda-test` and `fda-prod` | Terraform (`modules/supabase-postgres`) for the project and connection strings; `migrations/versions/` for the schema |
-| Filings (markdown, S&P 500 parquet) | Supabase Storage, private bucket `bucket-fda-<env>` | Created **by hand**; written by `SupabaseDataStorage` in `ingestion/storage.py` |
-| Terraform state | `terraform/<env>.tfstate` in the same bucket, through its S3 API | Terraform's `s3` backend |
+| Filings (markdown, S&P 500 parquet) | Supabase Storage, **public** bucket `bucket-fda-<env>` | Created and kept public by the pipeline's iac job; written by `SupabaseDataStorage` in `ingestion/storage.py` |
+| Terraform state | `<env>/terraform.tfstate` in the private bucket `terraform-state`, through its S3 API | Created **by hand**; written by Terraform's `s3` backend |
+
+Source links in the frontend go to `GET /api/v1/filings/{ticker}/{year}/{quarter}/{period_type}`, which looks up the filing's `raw_document_path` and redirects to its public object URL. The file never passes through the function, so Vercel's 4.5 MB response limit does not apply. `SupabaseDataStorage.save_text` uploads as `text/plain; charset=utf-8`, so browsers display the markdown instead of downloading it. Locally there is no bucket, and the route serves the file itself.
 
 `iac/vercel-supabase/<env>` is one Terraform root per environment. It reuses `modules/supabase-postgres` unchanged from the Azure stack, so the database URLs are composed by Terraform as before, and adds `modules/vercel-app`.
 
@@ -24,12 +26,13 @@ flowchart LR
     subgraph Supabase["Supabase project (eu-north-1)"]
         pooler["Session pooler :5432"]
         pg[("Postgres + pgvector")]
-        bucket[("Storage\nbucket-fda-env")]
+        bucket[("Storage\nbucket-fda-env\n(public)")]
+        state[("Storage\nterraform-state\n(private)")]
     end
     sec["SEC EDGAR"]
     gemini["Gemini API"]
 
-    gh -->|terraform state, S3 API| bucket
+    gh -->|terraform state, S3 API| state
     gh -->|alembic upgrade head| pooler
     gh -->|vercel deploy --prod| fn
     gh -->|vercel deploy --prod| cdn
@@ -42,9 +45,9 @@ flowchart LR
 
 ## 2. Manual setup
 
-Neither the Supabase nor the Vercel Terraform provider can create Storage buckets, so these are made by hand, once per environment:
+Neither the Supabase nor the Vercel Terraform provider can create Storage buckets. The filings bucket `bucket-fda-<env>`, named by `filings_bucket` in `terraform.tfvars`, is created by the pipeline, see section 8. The rest is made by hand, once per environment:
 
-- **The bucket `bucket-fda-<env>`**, **private**. It holds both the filings and the Terraform state, so it must exist before the first `terraform init`. Nothing creates it.
+- **The bucket `terraform-state`**, **private**. It holds the Terraform state, so it must exist before the first `terraform init`, and nothing Terraform runs can create it.
 - **An S3 access key** under *Project Settings* → *Storage* → *S3 Connection*, for the state backend.
 - **A secret API key** (`sb_secret_...`), which the app uses for Storage.
 - **A Vercel token**, shared by both environments.
@@ -92,9 +95,10 @@ Passwords stay restricted to `A-Z a-z 0-9 - _ . ~`, because the module substitut
 The `s3` backend talks to Supabase Storage's S3-compatible endpoint. Each environment's state lives in that environment's own project. The backend block cannot read variables, so the endpoint and keys come from `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Supabase Storage is not AWS, so the block sets `use_path_style` and skips AWS's credential, account and checksum checks.
 
 - **No lock.** Supabase Storage is not known to support the conditional writes behind `use_lockfile`. The workflow's per-environment concurrency group is what keeps two applies from overlapping. Do not run `apply` locally while a deploy is running.
-- **The state holds every secret Terraform touches**: database passwords, connection strings and the API keys passed to Vercel. That is why the bucket is private and the S3 keys exist only in GitHub. Storage S3 keys bypass row level security across all buckets in the project.
-- **The state lives inside the project it describes.** Deleting the project deletes its state, which is acceptable because there would be nothing left to manage.
-- **The state shares the filings bucket**, under `terraform/<env>.tfstate`, to keep the manual setup to one bucket. The app only writes under `ticker=…/` and `s&p500.parquet`, so the keys never collide. Never empty or delete the bucket to reset the filings: that would also delete the state. The import block would re-adopt the Supabase project, but the Vercel project would have to be deleted by hand before Terraform could create it again.
+- **The state holds every secret Terraform touches**: database passwords, connection strings and the API keys passed to Vercel. That is why it has its own private bucket and the S3 keys exist only in GitHub. Storage S3 keys bypass row level security across all buckets in the project.
+- **The filings bucket is public.** Anyone with an object's name can read it, so never put anything private in it, and never move the state back into it.
+- **The state lives inside the project it describes**, one `terraform-state` bucket per project rather than one shared bucket. A shared bucket would hand the test job, which runs without the prod approval, S3 keys that can write the prod state. Deleting a project deletes its state, which is acceptable because there would be nothing left to manage.
+- **Never empty or delete `terraform-state`.** The import block would re-adopt the Supabase project, but the Vercel project would have to be deleted by hand before Terraform could create it again.
 
 ## 5. Adopting the existing projects
 
@@ -153,6 +157,8 @@ checks ─┬─ iac (test) ── migrate (test) ── app (test)
 
 **Deploy iac** runs `terraform init`, `plan` and `apply` on `iac/vercel-supabase/<env>`. It publishes the Vercel project name as a job output for the app job.
 
+It then makes sure the filings bucket exists and is public, through the Storage REST API with the project's secret key. A `PUT /bucket/<name>` sets `public: true`; if that fails because the bucket is missing, a `POST /bucket` creates it. Running this on every deploy keeps a bucket that was flipped private by hand from staying private. Before either call, the step lists the bucket's `terraform` folder and fails if anything is there, so a bucket still holding old state (section 10) is never made public.
+
 **Migrate database** runs `terraform init` and `terraform output -raw database_url` itself rather than reading a job output. Job outputs are not masked and are readable from the Actions API, so the connection strings stay inside the one job that needs them. It masks them with `::add-mask::` before writing them to `$GITHUB_ENV`, then runs `alembic upgrade head`. `terraform_wrapper` is off in this job, because the wrapper would publish Terraform's stdout as an unmasked step output.
 
 **Deploy app** has three steps:
@@ -183,7 +189,21 @@ for path in Path('filings-export').rglob('*'):
 "
 ```
 
-## 10. Dependency quarantine
+## 10. Moving the state out of the filings bucket
+
+Until the filings bucket was made public, each environment's state lived in it at `terraform/<env>.tfstate`. The move is a one-off per environment, test first, done locally **before** the backend change is merged. The commands are in [iac/vercel-supabase/README.md](../iac/vercel-supabase/README.md#move-the-state-to-its-own-bucket).
+
+1. Create the private bucket `terraform-state`.
+2. `terraform init -migrate-state` copies the state to `<env>/terraform.tfstate`.
+3. `terraform plan` must show the usual no-op, not a plan to create everything. A full create means the state did not move.
+4. Delete `terraform/<env>.tfstate` from `bucket-fda-<env>`.
+5. Merge. The iac job makes `bucket-fda-<env>` public.
+
+The order matters because a public bucket serves every object in it, and the state holds every secret. The iac job refuses to make the bucket public while its `terraform` folder is non-empty. Merging before step 2 would also break the pipeline: the plain `terraform init` in CI refuses a changed backend. Between step 2 and the merge, `main` still points at the old key, so do not let it deploy.
+
+Objects uploaded before `save_text` set a content type may be served as `application/octet-stream`, which browsers download. If `curl -sI` on a public URL shows that, re-upload the filings with `read_text` followed by `save_text` over `documents.raw_document_path`, as in section 9.
+
+## 11. Dependency quarantine
 `[tool.uv] exclude-newer = "14 days"` in `pyproject.toml` stops uv from resolving any release, direct or transitive, uploaded in the last 14 days. Malicious uploads to PyPI are usually caught and yanked within days, so a release that has survived two weeks is far less likely to be one. uv records the window in `uv.lock` as a rolling span (`exclude-newer-span = "P14D"`), so it moves forward on every re-lock instead of freezing at a date.
 
 The quarantine acts only when a lock is created. `uv sync --locked` in the pipeline installs exactly what `uv.lock` names and never re-resolves. Dependencies are declared as lower bounds (`>=`); `uv.lock` provides reproducibility. An urgent security fix younger than 14 days can be let through for one package with `exclude-newer-package`, leaving the rest quarantined.

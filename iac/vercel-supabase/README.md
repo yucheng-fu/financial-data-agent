@@ -1,12 +1,12 @@
 # Vercel and Supabase infrastructure
 
-Terraform roots, one per environment, for the Supabase project (`modules/supabase-postgres`) and the Vercel project with its environment variables (`modules/vercel-app`). State lives under `terraform/` in each Supabase project's `bucket-fda-<env>` bucket, next to the filings.
+Terraform roots, one per environment, for the Supabase project (`modules/supabase-postgres`) and the Vercel project with its environment variables (`modules/vercel-app`). State lives in each Supabase project's private `terraform-state` bucket, at `<env>/terraform.tfstate`.
 
 ## Prerequisites
 
 Once per environment (`test`, `prod`), by hand:
 
-1. In the Supabase project, create the **private** Storage bucket `bucket-fda-<env>`. It holds the filings and the Terraform state. Neither Terraform provider can create buckets.
+1. In the Supabase project, create the **private** Storage bucket `terraform-state`. The pipeline creates the public filings bucket itself.
 2. Under *Project Settings* → *Storage* → *S3 Connection*, enable S3 access and create an access key.
 3. Under *Project Settings* → *API Keys*, create or reuse a **secret** key (`sb_secret_...`).
 4. Create a Vercel token under *Account Settings* → *Tokens*. One token covers both environments.
@@ -35,6 +35,17 @@ terraform -chdir=iac/vercel-supabase/$ENV plan
 ```
 
 On the first run the plan shows `1 to import` for the Supabase project, plus an in-place update of its `database_password`, which the API never returns. Do not run `apply` locally while a deploy is running: the state has no lock.
+
+## Move the state to its own bucket
+
+One-off per environment, test first, before the backend change is merged. With the variables from *Plan locally* exported, and `terraform-state` created:
+
+```bash
+terraform -chdir=iac/vercel-supabase/$ENV init -migrate-state
+terraform -chdir=iac/vercel-supabase/$ENV plan
+```
+
+Answer `yes` to copy the state. Then delete `terraform/$ENV.tfstate` from `bucket-fda-$ENV` and merge; the pipeline makes the bucket public. See [docs/deployment.md](../../docs/deployment.md#10-moving-the-state-out-of-the-filings-bucket).
 
 ## Further reading
 

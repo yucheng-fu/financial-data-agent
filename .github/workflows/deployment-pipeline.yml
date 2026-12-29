@@ -113,6 +113,21 @@ jobs:
       - name: Terraform apply
         run: terraform apply -input=false -auto-approve tfplan
 
+      # Public, so it must never hold the state: refuse while terraform/ still exists in it.
+      - name: Ensure public filings bucket
+        run: |
+          storage="https://$(terraform output -raw supabase_project_ref).supabase.co/storage/v1"
+          bucket="$(terraform output -raw filings_bucket)"
+          auth=(-H "apikey: $TF_VAR_supabase_secret" -H "Authorization: Bearer $TF_VAR_supabase_secret" -H "Content-Type: application/json")
+          leftover="$(curl -sS "${auth[@]}" -X POST "$storage/object/list/$bucket" -d '{"prefix":"terraform"}')"
+          if jq -e 'type == "array" and length > 0' <<< "$leftover" > /dev/null; then
+            echo "::error::$bucket still holds terraform/; delete the old state before making it public"
+            exit 1
+          fi
+          curl --fail-with-body -sS "${auth[@]}" -X PUT "$storage/bucket/$bucket" -d '{"public":true}' \
+            || curl --fail-with-body -sS "${auth[@]}" -X POST "$storage/bucket" \
+              -d "{\"id\":\"$bucket\",\"name\":\"$bucket\",\"public\":true}"
+
       - name: Capture Terraform outputs
         id: tf
         run: |
@@ -247,6 +262,21 @@ jobs:
 
       - name: Terraform apply
         run: terraform apply -input=false -auto-approve tfplan
+
+      # Public, so it must never hold the state: refuse while terraform/ still exists in it.
+      - name: Ensure public filings bucket
+        run: |
+          storage="https://$(terraform output -raw supabase_project_ref).supabase.co/storage/v1"
+          bucket="$(terraform output -raw filings_bucket)"
+          auth=(-H "apikey: $TF_VAR_supabase_secret" -H "Authorization: Bearer $TF_VAR_supabase_secret" -H "Content-Type: application/json")
+          leftover="$(curl -sS "${auth[@]}" -X POST "$storage/object/list/$bucket" -d '{"prefix":"terraform"}')"
+          if jq -e 'type == "array" and length > 0' <<< "$leftover" > /dev/null; then
+            echo "::error::$bucket still holds terraform/; delete the old state before making it public"
+            exit 1
+          fi
+          curl --fail-with-body -sS "${auth[@]}" -X PUT "$storage/bucket/$bucket" -d '{"public":true}' \
+            || curl --fail-with-body -sS "${auth[@]}" -X POST "$storage/bucket" \
+              -d "{\"id\":\"$bucket\",\"name\":\"$bucket\",\"public\":true}"
 
       - name: Capture Terraform outputs
         id: tf
