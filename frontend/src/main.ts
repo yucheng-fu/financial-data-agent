@@ -1,7 +1,7 @@
 import { ask } from "./api";
 import { renderOutcome } from "./components/answer";
 import { el } from "./dom";
-import { animatePlaceholder } from "./typing-hint";
+import { startHint, stopHint } from "./typing-hint";
 import "./style.css";
 
 const form = document.querySelector<HTMLFormElement>("#ask")!;
@@ -26,6 +26,7 @@ async function handleSubmit(event: SubmitEvent): Promise<void> {
   if (!message || submit.disabled) return;
 
   document.body.classList.add("started");
+  stopHint(input);
   const turn = thread.appendChild(el("article", "turn"));
   turn.append(el("p", "user-bubble", message));
   const reply = turn.appendChild(el("div", "reply"));
@@ -61,6 +62,7 @@ function handleStarter(event: MouseEvent): void {
 function handleNewChat(): void {
   thread.replaceChildren();
   document.body.classList.remove("started");
+  startHint(input);
   input.value = "";
   input.focus();
 }
@@ -69,4 +71,4 @@ form.addEventListener("submit", handleSubmit);
 input.addEventListener("keydown", handleKeydown);
 starters.addEventListener("click", handleStarter);
 newChat.addEventListener("click", handleNewChat);
-animatePlaceholder(input);
+startHint(input);

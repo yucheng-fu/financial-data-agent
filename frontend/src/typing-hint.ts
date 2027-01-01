@@ -7,7 +7,10 @@ const TOPICS = [
   "energy sector revenue trends in 2026",
 ];
 
-const state = { topic: 0, typed: 0, deleting: false };
+const RESTING_HINT = "Ask me about revenue, cash flow or risk factors";
+const FOLLOW_UP_HINT = "Ask another question";
+
+const state = { topic: 0, typed: 0, deleting: false, timer: 0 };
 
 function tick(input: HTMLTextAreaElement): void {
   const topic = TOPICS[state.topic];
@@ -22,9 +25,21 @@ function tick(input: HTMLTextAreaElement): void {
     state.topic = (state.topic + 1) % TOPICS.length;
     delay = 400;
   }
-  window.setTimeout(tick, delay, input);
+  state.timer = window.setTimeout(tick, delay, input);
 }
 
-export function animatePlaceholder(input: HTMLTextAreaElement): void {
-  if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) tick(input);
+export function startHint(input: HTMLTextAreaElement): void {
+  window.clearTimeout(state.timer);
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    input.placeholder = RESTING_HINT;
+    return;
+  }
+  state.typed = 0;
+  state.deleting = false;
+  tick(input);
+}
+
+export function stopHint(input: HTMLTextAreaElement): void {
+  window.clearTimeout(state.timer);
+  input.placeholder = FOLLOW_UP_HINT;
 }
