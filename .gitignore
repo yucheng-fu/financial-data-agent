@@ -232,3 +232,6 @@ crash.*.log
 
 # graphify
 graphify-out/
+
+# Frontend build output, served by Vercel
+/public

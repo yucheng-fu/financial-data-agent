@@ -2,6 +2,10 @@ output "supabase_project_ref" {
   value = module.supabase_postgres.project_ref
 }
 
+output "filings_bucket" {
+  value = var.filings_bucket
+}
+
 output "vercel_project_name" {
   value = module.vercel_app.name
 }
